@@ -63,7 +63,7 @@ template <typename T>
 void BindAssertAlmostEq(FAngelscriptBinds& UnitTest, const char* AngelScriptType)
 {
 	const FString Signature = FString::Printf(
-		TEXT("void AssertAlmostEquals(const %s Expected, const %s Actual, const %s AbsError=0.0001f, const FString& Message = \"\")"),
+		TEXT("void AssertAlmostEquals(const %s Expected, const %s Actual, const %s AbsError=0.0001, const FString& Message = \"\")"),
 		*FString(AngelScriptType), *FString(AngelScriptType), *FString(AngelScriptType));
 	UnitTest.Method(
 		Signature, [](FAngelscriptTest& Self, const T Expected, const T Actual, const T AbsError, const FString& Message) {
