@@ -1175,6 +1175,18 @@ struct FAngelscriptModuleDesc
 		return nullptr;
 	}
 
+	TSharedPtr<FAngelscriptClassDesc> GetStaticsClass()
+	{
+		for (auto ClassDesc : Classes)
+		{
+			if (ClassDesc->bIsStaticsClass)
+			{
+				return ClassDesc;
+			}
+		}
+		return nullptr;
+	}
+
 	// Find the enum descriptor by name in this module
 	TSharedPtr<FAngelscriptEnumDesc> GetEnum(const FString& EnumName)
 	{

@@ -1172,6 +1172,50 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 	FunctionHead = FString::Printf(TEXT("%s %s(FScriptExecution& Execution%s)\n{\n"), *FunctionReturnType, *FunctionName, *CppEntryInArgs) + FunctionHead;
 	FunctionDecl = FString::Printf(TEXT("%s %s(FScriptExecution& Execution%s)"), *FunctionReturnType, *FunctionName, *CppEntryInArgs);
 
+	// Only generate a Parms entry thunk if this is a UFUNCTION and can possible be called from Parms
+	// Pure AS functions will never be called from Parms, only from VM or direct
+	auto ModuleDesc = FAngelscriptManager::Get().GetModule(ScriptFunction->module);
+	if (ModuleDesc.IsValid())
+	{
+		if (ScriptFunction->objectType != nullptr)
+		{
+			auto ClassDesc = ModuleDesc->GetClass(ScriptFunction->objectType);
+			if (ClassDesc.IsValid())
+			{
+				FString ScriptFunctionName = ANSI_TO_TCHAR(ScriptFunction->GetName());
+				auto FunctionDesc = ClassDesc->GetMethodByScriptName(ScriptFunctionName);
+				if (!FunctionDesc.IsValid())
+					bParmsEntryValid = false;
+			}
+			else
+			{
+				// The class is not a UCLASS or USTRUCT, can be a delegate or something,
+				// not possible to enter through parms
+				bParmsEntryValid = false;
+			}
+		}
+		else
+		{
+			auto StaticsClassDesc = ModuleDesc->GetStaticsClass();
+			if (StaticsClassDesc.IsValid())
+			{
+				FString ScriptFunctionName = ANSI_TO_TCHAR(ScriptFunction->GetName());
+				auto FunctionDesc = StaticsClassDesc->GetMethodByScriptName(ScriptFunctionName);
+				if (!FunctionDesc.IsValid())
+					bParmsEntryValid = false;
+			}
+			else
+			{
+				// The module has no statics class, so global functions cannot be UFUNCTION
+				bParmsEntryValid = false;
+			}
+		}
+	}
+
+	// Structs can never come in from parmsentry
+	if (ScriptFunction->objectType != nullptr && (ScriptFunction->objectType->flags & asOBJ_VALUE))
+		bParmsEntryValid = false;
+	
 	// Generate the stub entries
 	FunctionFoot += TEXT("}\n");
 	FunctionFoot += FString::Printf(TEXT("static void %s_VMEntry(FScriptExecution& Execution, asDWORD* l_fp, asQWORD* l_outValue)\n{\n"), *FunctionName);
