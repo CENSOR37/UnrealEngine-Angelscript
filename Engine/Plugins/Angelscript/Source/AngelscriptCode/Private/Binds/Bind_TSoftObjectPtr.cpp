@@ -203,6 +203,24 @@ struct FSoftObjectPtrType : public FBaseSoftReferenceType
 	{
 		return false;
 	}
+
+	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override
+	{
+		UClass* MetaClass = GetClassOfObject(Usage);
+		if (MetaClass != nullptr)
+		{
+			FString ClassHeaderPath = FAngelscriptBindDatabase::GetSourceHeader(MetaClass);
+			if (ClassHeaderPath.Len() != 0)
+			{
+				OutCppForm.CppType = FString::Printf(TEXT("TSoftObjectPtr<%s%s>"), MetaClass->GetPrefixCPP(), *MetaClass->GetName());
+				OutCppForm.CppHeader = FString::Printf(TEXT("#include \"%s\""), *ClassHeaderPath);
+			}
+		}
+
+		OutCppForm.CppGenericType = TEXT("TSoftObjectPtr<UObject>");
+		OutCppForm.TemplateObjectForm = TEXT("TSoftObjectPtr<UObject>");
+		return true;
+	}
 };
 
 struct FSoftClassPtrType : public FBaseSoftReferenceType
@@ -240,6 +258,24 @@ struct FSoftClassPtrType : public FBaseSoftReferenceType
 	bool CanQueryPropertyType() const override
 	{
 		return false;
+	}
+
+	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override
+	{
+		UClass* MetaClass = GetClassOfObject(Usage);
+		if (MetaClass != nullptr)
+		{
+			FString ClassHeaderPath = FAngelscriptBindDatabase::GetSourceHeader(MetaClass);
+			if (ClassHeaderPath.Len() != 0)
+			{
+				OutCppForm.CppType = FString::Printf(TEXT("TSoftClassPtr<%s%s>"), MetaClass->GetPrefixCPP(), *MetaClass->GetName());
+				OutCppForm.CppHeader = FString::Printf(TEXT("#include \"%s\""), *ClassHeaderPath);
+			}
+		}
+
+		OutCppForm.CppGenericType = TEXT("TSoftClassPtr<UObject>");
+		OutCppForm.TemplateObjectForm = TEXT("TSoftClassPtr<UObject>");
+		return true;
 	}
 };
 
@@ -326,11 +362,10 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_SoftReferences_Declaration((in
 	});
 });
 
-static UClass* GetSoftPtrSubType()
+static UClass* GetSoftPtrSubType(asCObjectType* TemplateType)
 {
-	asITypeInfo* TemplateType = FAngelscriptManager::GetCurrentFunctionObjectType();
-	auto* SubType = TemplateType->GetSubType(0);
-	return (UClass*)SubType->GetUserData();
+	auto* SubType = (asCObjectType*)TemplateType->templateSubTypes[0].GetTypeInfo();
+	return (UClass*)SubType->plainUserData;
 }
 
 void BindSoftPtrBaseMethods(FAngelscriptBinds& SoftPtr_)
@@ -434,18 +469,19 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_SoftReferences((int32)FAngelsc
 		return Self->Get() == Object;
 	});
 
-	TSoftObjectPtr_.Method("T handle_only Get() const", [](FSoftObjectPtr* Self) -> UObject*
+	TSoftObjectPtr_.Method("T handle_only Get() const", [](FSoftObjectPtr* Self, asCObjectType* TemplateType) -> UObject*
 	{
 		UObject* Object = Self->Get();
-		if (Object != nullptr && !Object->IsA(GetSoftPtrSubType()))
+		if (Object != nullptr && !Object->IsA(GetSoftPtrSubType(TemplateType)))
 			return nullptr;
 		return Object;
 	});
 	SCRIPT_BIND_DOCUMENTATION("Returns the object selected at the specified path.\nIf the object is not loaded, returns nullptr.");
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TSoftObjectPtr_.Method("void LoadAsync(FOnSoftObjectLoaded OnLoaded) const", [](FSoftObjectPtr* Self, FOnSoftObjectLoaded OnLoaded)
+	TSoftObjectPtr_.Method("void LoadAsync(FOnSoftObjectLoaded OnLoaded) const", [](FSoftObjectPtr* Self, asCObjectType* TemplateType, FOnSoftObjectLoaded OnLoaded)
 	{
-		UClass* ObjClass = GetSoftPtrSubType();
+		UClass* ObjClass = GetSoftPtrSubType(TemplateType);
 		if (Self->IsNull())
 		{
 			FString Message = FString::Printf(TEXT("Actor soft references cannot be loaded, if null. SoftPtrSubType: %s"),
@@ -497,11 +533,12 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_SoftReferences((int32)FAngelsc
 		LoadPackageAsync(*FPackageName::ObjectPathToPackageName(ObjectCopy.ToString()), Delegate, 100);
 	});
 	SCRIPT_BIND_DOCUMENTATION("Asynchronously loads the package that contains the referenced object.\nDelegate may be called immediately if object is already loaded.");
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
 #if WITH_EDITOR
-	TSoftObjectPtr_.Method("T handle_only EditorOnlyLoadSynchronous() const", [](FSoftObjectPtr* Self) -> UObject*
+	TSoftObjectPtr_.Method("T handle_only EditorOnlyLoadSynchronous() const", [](FSoftObjectPtr* Self, asCObjectType* TemplateType) -> UObject*
 	{
-		UClass* ObjClass = GetSoftPtrSubType();
+		UClass* ObjClass = GetSoftPtrSubType(TemplateType);
 		if (ObjClass != nullptr)
 		{
 			// We don't allow loading references to actors or components,
@@ -522,6 +559,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_SoftReferences((int32)FAngelsc
 	});
 	SCRIPT_BIND_DOCUMENTATION("Synchronously load the asset references by the soft pointer. Only available in editor, because it would cause hitches during gameplay.");
 	TSoftObjectPtr_.SetPreviousBindIsEditorOnly(true);
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 #endif
 
 	auto TSoftClassPtr_ = FAngelscriptBinds::ExistingClass("TSoftClassPtr<T>");
@@ -542,9 +580,9 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_SoftReferences((int32)FAngelsc
 		new(Ptr) FSoftObjectPtr(Other.Get());
 	});
 
-	TSoftClassPtr_.Method("TSoftClassPtr<T>& opAssign(UClass Object)", [](FSoftObjectPtr* Self, UClass* NewClass) -> FSoftObjectPtr&
+	TSoftClassPtr_.Method("TSoftClassPtr<T>& opAssign(UClass Object)", [](FSoftObjectPtr* Self, asCObjectType* TemplateType, UClass* NewClass) -> FSoftObjectPtr&
 	{
-		if (NewClass != nullptr && !NewClass->IsChildOf(GetSoftPtrSubType()))
+		if (NewClass != nullptr && !NewClass->IsChildOf(GetSoftPtrSubType(TemplateType)))
 		{
 			FAngelscriptManager::Throw("Provided class is does not inherit from TSoftClassPtr subtype.");
 			return *Self;
@@ -553,6 +591,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_SoftReferences((int32)FAngelsc
 		*Self = NewClass;
 		return *Self;
 	});
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
 	TSoftClassPtr_.Method("TSoftClassPtr<T>& opAssign(const TSoftClassPtr<T>& Other)", [](FSoftObjectPtr* Self, FSoftObjectPtr& Other) -> FSoftObjectPtr&
 	{
@@ -581,18 +620,19 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_SoftReferences((int32)FAngelsc
 		return Self->Get() == Object;
 	});
 
-	TSoftClassPtr_.Method("TSubclassOf<T> Get() const", [](FSoftObjectPtr* Self) -> TSubclassOf<UObject>
+	TSoftClassPtr_.Method("TSubclassOf<T> Get() const", [](FSoftObjectPtr* Self, asCObjectType* TemplateType) -> TSubclassOf<UObject>
 	{
 		UClass* Object = Cast<UClass>(Self->Get());
-		if (Object != nullptr && !Object->IsChildOf(GetSoftPtrSubType()))
+		if (Object != nullptr && !Object->IsChildOf(GetSoftPtrSubType(TemplateType)))
 			return TSubclassOf<UObject>();
 		return TSubclassOf<UObject>(Object);
 	});
 	SCRIPT_BIND_DOCUMENTATION("Returns the class selected at the specified path.\nIf the class is not loaded, returns nullptr.");
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TSoftClassPtr_.Method("void LoadAsync(FOnSoftClassLoaded OnLoaded) const", [](FSoftObjectPtr* Self, FOnSoftClassLoaded OnLoaded)
+	TSoftClassPtr_.Method("void LoadAsync(FOnSoftClassLoaded OnLoaded) const", [](FSoftObjectPtr* Self, asCObjectType* TemplateType, FOnSoftClassLoaded OnLoaded)
 	{
-		UClass* ObjClass = GetSoftPtrSubType();
+		UClass* ObjClass = GetSoftPtrSubType(TemplateType);
 
 		// Check if already loaded first
 		if (UClass* Object = Cast<UClass>(Self->Get()))
@@ -621,4 +661,5 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_SoftReferences((int32)FAngelsc
 		LoadPackageAsync(*FPackageName::ObjectPathToPackageName(ObjectCopy.ToString()), Delegate, 100);
 	});
 	SCRIPT_BIND_DOCUMENTATION("Asynchronously loads the package that contains the referenced class.\nDelegate may be called immediately if class is already loaded.");
+	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 });
