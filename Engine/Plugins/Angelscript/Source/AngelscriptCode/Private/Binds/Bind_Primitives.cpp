@@ -350,6 +350,28 @@ struct FFloatType : TNumericAngelscriptType<float, FFloatProperty>
 		return Typename;
 	}
 
+	bool GetDebuggerValue(const FAngelscriptTypeUsage& Usage, void* Address, struct FDebuggerValue& Value) const override
+	{
+		Value.Type = Usage.GetAngelscriptDeclaration();
+		Value.Usage = Usage;
+
+		float Number = Usage.ResolvePrimitive<float>(Address);
+		if (FMath::Abs(Number) > 0 && FMath::Abs(Number) < 0.000001f)
+		{
+			// Scientific notation for really small values that aren't 0
+			// We don't want to display 0.0 for something that isn't 0.0
+			Value.Value = FString::Printf(TEXT("%e"), Number);
+		}
+		else
+		{
+			Value.Value = LexToString(Number);
+		}
+
+		Value.Address = Address;
+		Value.bHasMembers = false;
+		return true;
+	}
+
 #if AS_CAN_GENERATE_JIT
 	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FAngelscriptType::FCppForm& OutCppForm) const override
 	{
@@ -383,6 +405,28 @@ struct FDoubleType : TNumericAngelscriptType<double, FDoubleProperty>
 		}
 
 		return Typename;
+	}
+
+	bool GetDebuggerValue(const FAngelscriptTypeUsage& Usage, void* Address, struct FDebuggerValue& Value) const override
+	{
+		Value.Type = Usage.GetAngelscriptDeclaration();
+		Value.Usage = Usage;
+
+		double Number = Usage.ResolvePrimitive<double>(Address);
+		if (FMath::Abs(Number) > 0 && FMath::Abs(Number) < 0.000001f)
+		{
+			// Scientific notation for really small values that aren't 0
+			// We don't want to display 0.0 for something that isn't 0.0
+			Value.Value = FString::Printf(TEXT("%e"), Number);
+		}
+		else
+		{
+			Value.Value = LexToString(Number);
+		}
+
+		Value.Address = Address;
+		Value.bHasMembers = false;
+		return true;
 	}
 
 #if AS_CAN_GENERATE_JIT
