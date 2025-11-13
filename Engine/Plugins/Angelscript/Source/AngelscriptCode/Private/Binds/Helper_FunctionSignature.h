@@ -27,6 +27,7 @@ static const FName NAME_AS_BlueprintProtected("BlueprintProtected");
 static const FName NAME_Function_DeprecatedFunction("DeprecatedFunction");
 static const FName NAME_Function_DeprecationMessage("DeprecationMessage");
 static const FName NAME_OptionalWorldContext("OptionalWorldContext");
+static const FName NAME_CallableWithoutWorldContext("CallableWithoutWorldContext");
 static const FName NAME_ScriptNoDiscard("ScriptNoDiscard");
 static const FName NAME_ScriptAllowDiscard("ScriptAllowDiscard");
 static const FName NAME_ScriptAllowTemporaryThis("ScriptAllowTemporaryThis");
@@ -441,7 +442,7 @@ struct FAngelscriptFunctionSignature
 					ScriptFunction->hiddenArgumentIndex = WorldContextArgument;
 					ScriptFunction->hiddenArgumentDefault = "__WorldContext";
 #if WITH_EDITOR
-					if (!Function->HasMetaData(NAME_OptionalWorldContext))
+					if (!Function->HasMetaData(NAME_OptionalWorldContext) && !Function->HasMetaData(NAME_CallableWithoutWorldContext))
 						ScriptFunction->traits.SetTrait(asTRAIT_USES_WORLDCONTEXT, true);
 #endif
 				}
