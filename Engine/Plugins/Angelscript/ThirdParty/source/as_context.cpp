@@ -903,39 +903,40 @@ int asCContext::Execute()
 		return asEXECUTION_EXCEPTION;
 	}
 
-	// Make sure there are not too many nested calls, as it could crash the application 
-	// by filling up the thread call stack
 	if( m_regs.programPointer == 0 )
 	{
-		if( m_currentFunction->vfTableIdx != -1 && m_executeVirtualCall )
+		asCScriptObject* obj = nullptr;
+		if (m_currentFunction->objectType != nullptr)
 		{
-			// The currentFunction is a virtual method
-			// Determine the true function from the object
-			asCScriptObject *obj = *(asCScriptObject**)(asPWORD*)m_regs.stackFramePointer;
+			obj = *(asCScriptObject**)(asPWORD*)m_regs.stackFramePointer;
+
 			if( obj == 0 )
 			{
 				SetInternalException(TXT_NULL_POINTER_ACCESS);
 				return asEXECUTION_EXCEPTION;
 			}
+		}
+
+		if( m_currentFunction->vfTableIdx != -1 && m_executeVirtualCall )
+		{
+			// The currentFunction is a virtual method
+			// Determine the true function from the object
+			asCObjectType *objType = (asCObjectType*)obj->GetObjectType();
+			asCScriptFunction *realFunc = 0;
+
+			if( objType->virtualFunctionTable.GetLength() > (asUINT)m_currentFunction->vfTableIdx )
+			{
+				realFunc = objType->virtualFunctionTable[m_currentFunction->vfTableIdx];
+			}
+
+			if( realFunc )
+			{
+				m_currentFunction = realFunc;
+			}
 			else
 			{
-				asCObjectType *objType = (asCObjectType*)obj->GetObjectType();
-				asCScriptFunction *realFunc = 0;
-
-				if( objType->virtualFunctionTable.GetLength() > (asUINT)m_currentFunction->vfTableIdx )
-				{
-					realFunc = objType->virtualFunctionTable[m_currentFunction->vfTableIdx];
-				}
-
-				if( realFunc )
-				{
-					m_currentFunction = realFunc;
-				}
-				else
-				{
-					SetInternalException(TXT_NULL_POINTER_ACCESS);
-					return asEXECUTION_EXCEPTION;
-				}
+				SetInternalException(TXT_NULL_POINTER_ACCESS);
+				return asEXECUTION_EXCEPTION;
 			}
 		}
 
@@ -2286,7 +2287,14 @@ void asCContext::ExecuteNext()
 			m_regs.stackPointer      = l_sp;
 			m_regs.stackFramePointer = l_fp;
 
-			l_sp += CallSystemFunction(Function->id, this);
+			if (Function->sysFuncIntf->caller.IsBound())
+			{
+				l_sp += CallFunctionCaller(Function);
+			}
+			else
+			{
+				l_sp += CallSystemFunction(Function->id, this);
+			}
 
 			// Update the program position after the call so that line number is correct
 			l_bc += 3;
@@ -3759,6 +3767,139 @@ void asCContext::ExecuteNext()
 		l_bc += 2;
 		break;
 
+	case asBC_PshThisMemObj:
+		{
+			// PshVPtr x
+			asPWORD tmp = *(asPWORD*)(l_fp);
+
+			// Make sure the pointer is not null
+			if( tmp == 0 )
+			{
+				// Need to move the values back to the context
+				m_regs.programPointer    = l_bc;
+				m_regs.stackPointer      = l_sp;
+				m_regs.stackFramePointer = l_fp;
+
+				// Raise exception
+				SetInternalException(TXT_NULL_POINTER_ACCESS);
+				return;
+			}
+
+			// ADDSi y
+			tmp = tmp + asBC_SWORDARG0(l_bc);
+
+			// RDSPtr
+			l_sp -= AS_PTR_SIZE;
+			*(asPWORD*)l_sp = *(asPWORD*)tmp;
+
+			l_bc += 2;
+		}
+		break;
+
+	case asBC_PshVMemObj:
+		{
+			// PshVPtr x
+			asPWORD tmp = *(asPWORD*)(l_fp - asBC_SWORDARG0(l_bc));
+
+			// Make sure the pointer is not null
+			if( tmp == 0 )
+			{
+				// Need to move the values back to the context
+				m_regs.programPointer    = l_bc;
+				m_regs.stackPointer      = l_sp;
+				m_regs.stackFramePointer = l_fp;
+
+				// Raise exception
+				SetInternalException(TXT_NULL_POINTER_ACCESS);
+				return;
+			}
+
+			// ADDSi y
+			tmp = tmp + asBC_SWORDARG1(l_bc);
+
+			// RDSPtr
+			l_sp -= AS_PTR_SIZE;
+			*(asPWORD*)l_sp = *(asPWORD*)tmp;
+
+			l_bc += 3;
+		}
+		break;
+
+	case asBC_PshThisMemRef:
+		{
+			// PshVPtr x
+			asPWORD tmp = *(asPWORD*)(l_fp);
+
+			// Make sure the pointer is not null
+			if( tmp == 0 )
+			{
+				// Need to move the values back to the context
+				m_regs.programPointer    = l_bc;
+				m_regs.stackPointer      = l_sp;
+				m_regs.stackFramePointer = l_fp;
+
+				// Raise exception
+				SetInternalException(TXT_NULL_POINTER_ACCESS);
+				return;
+			}
+
+			// ADDSi y
+			tmp = tmp + asBC_SWORDARG0(l_bc);
+
+			// Push the result
+			l_sp -= AS_PTR_SIZE;
+			*(asPWORD*)l_sp = tmp;
+
+			l_bc += 2;
+		}
+		break;
+
+	case asBC_PshVMemRef:
+		{
+			// PshVPtr x
+			asPWORD tmp = *(asPWORD*)(l_fp - asBC_SWORDARG0(l_bc));
+
+			// Make sure the pointer is not null
+			if( tmp == 0 )
+			{
+				// Need to move the values back to the context
+				m_regs.programPointer    = l_bc;
+				m_regs.stackPointer      = l_sp;
+				m_regs.stackFramePointer = l_fp;
+
+				// Raise exception
+				SetInternalException(TXT_NULL_POINTER_ACCESS);
+				return;
+			}
+
+			// ADDSi y
+			tmp = tmp + asBC_SWORDARG1(l_bc);
+
+			// Push the result
+			l_sp -= AS_PTR_SIZE;
+			*(asPWORD*)l_sp = tmp;
+
+			l_bc += 3;
+		}
+		break;
+
+	case asBC_PSFVMemRef:
+		{
+			// PSF x
+			asPWORD tmp = (asPWORD)(l_fp - asBC_SWORDARG0(l_bc));
+
+			// ADDSi y
+			tmp = tmp + asBC_SWORDARG1(l_bc);
+
+			// Push the result
+			l_sp -= AS_PTR_SIZE;
+			*(asPWORD*)l_sp = tmp;
+
+			l_bc += 3;
+		}
+		break;
+
+
 	case asBC_LoadRObjR:
 		{
 			// PshVPtr x
@@ -4262,11 +4403,6 @@ void asCContext::ExecuteNext()
 
 	// Don't let the optimizer optimize for size,
 	// since it requires extra conditions and jumps
-	case 215: l_bc = (asDWORD*)215; break;
-	case 216: l_bc = (asDWORD*)216; break;
-	case 217: l_bc = (asDWORD*)217; break;
-	case 218: l_bc = (asDWORD*)218; break;
-	case 219: l_bc = (asDWORD*)219; break;
 	case 220: l_bc = (asDWORD*)220; break;
 	case 221: l_bc = (asDWORD*)221; break;
 	case 222: l_bc = (asDWORD*)222; break;

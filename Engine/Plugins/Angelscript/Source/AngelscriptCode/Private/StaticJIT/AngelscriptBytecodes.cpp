@@ -4188,6 +4188,7 @@ IMPL_BYTECODE_BEGIN(asBC_ADDSi)
 			}
 
 			Expr.Expression = FString::Printf(TEXT("(((asPWORD)%s)+%s)"), *Expr.Expression, *OffsetExpr(Context));
+			Expr.bGuaranteeNonNull = true;
 		}
 		else
 		{
@@ -5997,6 +5998,180 @@ IMPL_BYTECODE_BEGIN(asBC_LoadRObjR)
 };
 IMPL_BYTECODE_END(asBC_LoadRObjR)
 
+IMPL_BYTECODE_BEGIN(asBC_PshVMemObj)
+{
+	FString OffsetExpr(FStaticJITContext& Context) const
+	{
+		int32 TypeId = *(int*)(Context.BC+2);
+		int32 Offset = asBC_SWORDARG1(Context.BC);
+
+		// Store a reference to the unknown property so we can look it up in the new place
+		return Context.ReferencePropertyOffset(Offset, TypeId);
+	}
+
+	bool Implement(FStaticJITContext& Context) const override
+	{
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Pointer);
+
+		if (!Context.VArg_ContainsNonNullPtr(0))
+		{
+			Context.Line("if ({0} == nullptr) [[unlikely]]", Context.VArg_Var(0));
+			Context.Line("{");
+			Context.DebugLineNumber();
+			Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/false, /*bSetNullptrException=*/true);
+			Context.Line("}");
+		}
+
+		Context.PushPtr("*(asPWORD*)((asPWORD)({0}) + {1})", Context.VArg_Var(0), OffsetExpr(Context));
+		return true;
+	}
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		return +2;
+	};
+};
+IMPL_BYTECODE_END(asBC_PshVMemObj)
+
+IMPL_BYTECODE_BEGIN(asBC_PshThisMemObj)
+{
+	FString OffsetExpr(FStaticJITContext& Context) const
+	{
+		int32 TypeId = asBC_INTARG(Context.BC);
+		int32 Offset = asBC_SWORDARG0(Context.BC);
+
+		// Store a reference to the unknown property so we can look it up in the new place
+		return Context.ReferencePropertyOffset(Offset, TypeId);
+	}
+
+	bool Implement(FStaticJITContext& Context) const override
+	{
+		if (!Context.VContainsNonNullPtr(0))
+		{
+			Context.Line("if ({0} == nullptr) [[unlikely]]", Context.VVar(0));
+			Context.Line("{");
+			Context.DebugLineNumber();
+			Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/false, /*bSetNullptrException=*/true);
+			Context.Line("}");
+		}
+
+		Context.PushPtr("*(asPWORD*)((asPWORD)({0}) + {1})", Context.VVar(0), OffsetExpr(Context));
+		return true;
+	}
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		return +2;
+	};
+};
+IMPL_BYTECODE_END(asBC_PshThisMemObj)
+
+IMPL_BYTECODE_BEGIN(asBC_PshVMemRef)
+{
+	FString OffsetExpr(FStaticJITContext& Context) const
+	{
+		int32 TypeId = *(int*)(Context.BC+2);
+		int32 Offset = asBC_SWORDARG1(Context.BC);
+
+		// Store a reference to the unknown property so we can look it up in the new place
+		return Context.ReferencePropertyOffset(Offset, TypeId);
+	}
+
+	bool Implement(FStaticJITContext& Context) const override
+	{
+		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Pointer);
+
+		if (!Context.VArg_ContainsNonNullPtr(0))
+		{
+			Context.Line("if ({0} == nullptr) [[unlikely]]", Context.VArg_Var(0));
+			Context.Line("{");
+			Context.DebugLineNumber();
+			Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/false, /*bSetNullptrException=*/true);
+			Context.Line("}");
+		}
+
+		Context.PushVArgValue(2, 0);
+
+		auto& Expr = Context.GetStaticAtStackOffset(0);
+		Expr.Expression = FString::Printf(TEXT("(((asPWORD)%s)+%s)"), *Expr.Expression, *OffsetExpr(Context));
+		Expr.bGuaranteeNonNull = true;
+
+		return true;
+	}
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		return +2;
+	};
+};
+IMPL_BYTECODE_END(asBC_PshVMemRef)
+
+IMPL_BYTECODE_BEGIN(asBC_PshThisMemRef)
+{
+	FString OffsetExpr(FStaticJITContext& Context) const
+	{
+		int32 TypeId = asBC_INTARG(Context.BC);
+		int32 Offset = asBC_SWORDARG0(Context.BC);
+
+		// Store a reference to the unknown property so we can look it up in the new place
+		return Context.ReferencePropertyOffset(Offset, TypeId);
+	}
+
+	bool Implement(FStaticJITContext& Context) const override
+	{
+		if (!Context.VContainsNonNullPtr(0))
+		{
+			Context.Line("if ({0} == nullptr) [[unlikely]]", Context.VVar(0));
+			Context.Line("{");
+			Context.DebugLineNumber();
+			Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/false, /*bSetNullptrException=*/true);
+			Context.Line("}");
+		}
+
+		Context.PushVValue(2, 0);
+
+		auto& Expr = Context.GetStaticAtStackOffset(0);
+		Expr.Expression = FString::Printf(TEXT("(((asPWORD)%s)+%s)"), *Expr.Expression, *OffsetExpr(Context));
+		Expr.bGuaranteeNonNull = true;
+
+		return true;
+	}
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		return +2;
+	};
+};
+IMPL_BYTECODE_END(asBC_PshThisMemRef)
+
+IMPL_BYTECODE_BEGIN(asBC_PSFVMemRef)
+{
+	FString OffsetExpr(FStaticJITContext& Context) const
+	{
+		int32 TypeId = *(int*)(Context.BC+2);
+		int32 Offset = asBC_SWORDARG1(Context.BC);
+
+		// Store a reference to the unknown property so we can look it up in the new place
+		return Context.ReferencePropertyOffset(Offset, TypeId);
+	}
+
+	bool Implement(FStaticJITContext& Context) const override
+	{
+		auto& Expr = Context.PushStatic(2);
+		Expr.Expression = FString::Printf(TEXT("(((asPWORD)%s)+%s)"), *Context.VArg_Address(0), *OffsetExpr(Context));
+		Expr.ValueType = FStaticJITContext::EVariableType::Pointer;
+		Expr.bGuaranteeNonNull = true;
+
+		return true;
+	}
+
+	virtual int32 GetStackSizeChange(FStaticJITContext& Context) const
+	{
+		return +2;
+	};
+};
+IMPL_BYTECODE_END(asBC_PSFVMemRef)
+
 IMPL_BYTECODE_BEGIN(asBC_LoadVObjR)
 {
 	FString OffsetExpr(FStaticJITContext& Context) const
@@ -6263,9 +6438,14 @@ FString FAngelscriptBytecode::GetInstrDebugString(asDWORD* BC)
 	switch (Instr)
 	{
 		case asBC_ADDSi:
-			return FString::Printf(TEXT("ADDSi +%d"), asBC_SWORDARG0(BC));
+		case asBC_PshThisMemObj:
+		case asBC_PshThisMemRef:
 		case asBC_LoadThisR:
-			return FString::Printf(TEXT("LoadThisR +%d"), asBC_SWORDARG0(BC));
+			return FString::Printf(TEXT("%s +%d"), ANSI_TO_TCHAR(asBCInfo[Instr].name), asBC_SWORDARG0(BC));
+		case asBC_PshVMemObj:
+		case asBC_PshVMemRef:
+		case asBC_PSFVMemRef:
+			return FString::Printf(TEXT("%s v%d, +%d"), ANSI_TO_TCHAR(asBCInfo[Instr].name), asBC_SWORDARG0(BC), asBC_SWORDARG1(BC));
 		case asBC_PshGPtr:
 		{
 			void* GlobalPtr = (void*)asBC_PTRARG(BC);

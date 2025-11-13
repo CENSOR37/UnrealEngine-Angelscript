@@ -2173,9 +2173,8 @@ bool FStaticJITContext::VArg_IsConstant(int32 ArgumentIndex)
 	return false;
 }
 
-FStaticJITContext::EVariableType FStaticJITContext::VArg_Type(int32 ArgumentIndex)
+FStaticJITContext::EVariableType FStaticJITContext::VType(int32 VariableOffset)
 {
-	int32 VariableOffset = VArg_Offset(ArgumentIndex);
 	if (ScriptFunction->objectType != nullptr)
 	{
 		if (VariableOffset == 0)
@@ -2197,6 +2196,12 @@ FStaticJITContext::EVariableType FStaticJITContext::VArg_Type(int32 ArgumentInde
 
 	check(false);
 	return EVariableType::Byte;
+}
+
+FStaticJITContext::EVariableType FStaticJITContext::VArg_Type(int32 ArgumentIndex)
+{
+	int32 VariableOffset = VArg_Offset(ArgumentIndex);
+	return VType(VariableOffset);
 }
 
 FString FStaticJITContext::VArg_LiteralTypename(int32 ArgumentIndex)
@@ -2262,20 +2267,7 @@ bool FStaticJITContext::VArg_IsNumeric(int32 ArgumentIndex)
 bool FStaticJITContext::VArg_ContainsNonNullPtr(int32 ArgumentIndex)
 {
 	int32 VariableOffset = VArg_Offset(ArgumentIndex);
-	if (bHasThisPointer && VariableOffset == 0)
-		return true;
-
-	for (auto& Elem : LocalVariables)
-	{
-		if (Elem.Key == VariableOffset)
-		{
-			if (Elem.Value.bIsReference)
-				return true;
-			return false;
-		}
-	}
-
-	return false;
+	return VContainsNonNullPtr(VariableOffset);
 }
 
 FString FStaticJITContext::VAddress(short VariableOffset)
@@ -2330,6 +2322,24 @@ FString FStaticJITContext::VVar(short VariableOffset)
 	return TEXT("void");
 }
 
+bool FStaticJITContext::VContainsNonNullPtr(short VariableOffset)
+{
+	if (bHasThisPointer && VariableOffset == 0)
+		return true;
+
+	for (auto& Elem : LocalVariables)
+	{
+		if (Elem.Key == VariableOffset)
+		{
+			if (Elem.Value.bIsReference)
+				return true;
+			return false;
+		}
+	}
+
+	return false;
+}
+
 void FStaticJITContext::Push(int32 DWords, EVariableType Type, const FString& Expression, bool bAssumeNonNull)
 {
 	LocalStackOffset -= DWords;
@@ -2377,6 +2387,21 @@ void FStaticJITContext::PushVArgValue(int32 DWords, int32 ArgumentIndex)
 	Expr.ValueType = VArg_Type(ArgumentIndex);
 	Expr.Expression = VArg_Var(ArgumentIndex);
 	Expr.bGuaranteeNonNull = VArg_ContainsNonNullPtr(ArgumentIndex);
+}
+
+void FStaticJITContext::PushVValue(int32 DWords, int32 StackOffset)
+{
+	LocalStackOffset -= DWords;
+	check(LocalStackOffset >= 0);
+
+	FStackExpression& Expr = FloatingStackExpressions.Emplace_GetRef();
+	Expr.DWords = DWords;
+	Expr.bIsVArgValue = true;
+	Expr.VArgValueOffset = StackOffset;
+	Expr.OffsetOnStack = LocalStackOffset;
+	Expr.ValueType = VType(StackOffset);
+	Expr.Expression = VVar(StackOffset);
+	Expr.bGuaranteeNonNull = VContainsNonNullPtr(StackOffset);
 }
 
 void FStaticJITContext::Pop(int32 DWords)

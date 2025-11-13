@@ -234,6 +234,8 @@ struct FAngelscriptBytecodeReferencer
 			break;
 			case asBC_ADDSi:
 			case asBC_LoadThisR:
+			case asBC_PshThisMemObj:
+			case asBC_PshThisMemRef:
 			{
 				asCObjectProperty* Property = nullptr;
 				asCObjectType* InType = nullptr;
@@ -243,6 +245,9 @@ struct FAngelscriptBytecodeReferencer
 			break;
 			case asBC_LoadRObjR:
 			case asBC_LoadVObjR:
+			case asBC_PshVMemObj:
+			case asBC_PshVMemRef:
+			case asBC_PSFVMemRef:
 			{
 				asCObjectProperty* Property = nullptr;
 				asCObjectType* InType = nullptr;
@@ -323,6 +328,8 @@ struct FAngelscriptBytecodeReferencer
 			break;
 			case asBC_ADDSi:
 			case asBC_LoadThisR:
+			case asBC_PshThisMemObj:
+			case asBC_PshThisMemRef:
 			{
 				int OldOffset = asBC_SWORDARG0(bc);
 				int OldTypeId = asBC_INTARG(bc);
@@ -339,6 +346,9 @@ struct FAngelscriptBytecodeReferencer
 			}
 			case asBC_LoadRObjR:
 			case asBC_LoadVObjR:
+			case asBC_PshVMemObj:
+			case asBC_PshVMemRef:
+			case asBC_PSFVMemRef:
 			{
 				int OldOffset = asBC_SWORDARG1(bc);
 				int OldTypeId = *(int*)(bc+2);

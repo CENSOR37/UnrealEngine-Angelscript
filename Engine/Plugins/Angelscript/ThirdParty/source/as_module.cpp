@@ -2640,6 +2640,8 @@ void asCModule::UpdateReferencesInScriptBytecode(const asModuleReferenceUpdateMa
 
 			case asBC_ADDSi:
 			case asBC_LoadThisR:
+			case asBC_PshThisMemObj:
+			case asBC_PshThisMemRef:
 			{
 				// For ADDSi, we should also make sure we update the offset being used if the type has changed,
 				// because the property might be somewhere else now!
@@ -2652,6 +2654,9 @@ void asCModule::UpdateReferencesInScriptBytecode(const asModuleReferenceUpdateMa
 			break;
 
 			case asBC_LoadRObjR:
+			case asBC_PshVMemObj:
+			case asBC_PshVMemRef:
+			case asBC_PSFVMemRef:
 			case asBC_LoadVObjR:
 			{
 				int& TypeId = *(int*)(&bc[n]+2);

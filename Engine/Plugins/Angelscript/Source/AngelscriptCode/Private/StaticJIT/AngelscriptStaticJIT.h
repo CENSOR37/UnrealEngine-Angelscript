@@ -211,6 +211,8 @@ struct FStaticJITContext
 
 	FString VAddress(short VariableOffset);
 	FString VVar(short VariableOffset);
+	EVariableType VType(int32 ArgumentIndex);
+	bool VContainsNonNullPtr(short VariableOffset);
 
 	// * Stack management
 	struct FStackExpression
@@ -247,6 +249,7 @@ struct FStaticJITContext
 	void PushVolatile(int32 DWords, EVariableType Type, const FString& Expression, bool bAssumeNonNull = false);
 	FStackExpression& PushStatic(int32 DWords);
 	void PushVArgValue(int32 DWords, int32 ArgumentIndex);
+	void PushVValue(int32 DWords, int32 ArgumentIndex);
 	void Pop(int32 DWords);
 	void PopMultiple(int32 TotalDWords);
 

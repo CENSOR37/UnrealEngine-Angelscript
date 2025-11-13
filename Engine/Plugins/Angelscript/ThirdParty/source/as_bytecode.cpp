@@ -901,6 +901,31 @@ void asCByteCode::OptimizeLocally(const asCArray<int> &tempVariableOffsets)
 				instr->op = asBC_PshVPtr;
 				instr = GoForward(DeleteInstruction(curr));
 			}
+			// PshVPtr 0, ADDSi, RDSPtr -> PshThisMemObj
+			else if( instr && instr->op == asBC_ADDSi &&
+			    instr->prev && instr->prev->op == asBC_PshVPtr &&
+			    instr->prev->wArg[0] == 0 )
+			{
+				DeleteInstruction(instr->prev);
+				ChangeFirstDeleteNext(instr, asBC_PshThisMemObj);
+				instr->size = asBCTypeSize[asBCInfo[asBC_PshThisMemObj].type];
+				instr->stackInc = asBCInfo[asBC_PshThisMemObj].stackInc;
+				instr = GoForward(instr);
+			}
+			// PshVPtr, ADDSi, RDSPtr -> PshVMemObj
+			else if( instr && instr->op == asBC_ADDSi
+				&& instr->prev && instr->prev->op == asBC_PshVPtr)
+			{
+				instr = instr->prev;
+				instr->op = asBC_PshVMemObj;
+				instr->size = asBCTypeSize[asBCInfo[asBC_PshVMemObj].type];
+				instr->stackInc = asBCInfo[asBC_PshVMemObj].stackInc;
+				instr->wArg[1] = instr->next->wArg[0];
+				*(asDWORD*)&instr->arg = *(asDWORD*)&instr->next->arg;
+				DeleteInstruction(instr->next);
+				DeleteInstruction(curr);
+				instr = GoForward(instr);
+			}
 			// PSF, ChkRefS, RDSPtr -> PshVPtr, CHKREF
 			else if( instr && instr->op == asBC_ChkRefS &&
 					 instr->prev && instr->prev->op == asBC_PSF )
@@ -908,6 +933,37 @@ void asCByteCode::OptimizeLocally(const asCArray<int> &tempVariableOffsets)
 				instr->prev->op = asBC_PshVPtr;
 				instr->op = asBC_CHKREF;
 				instr = GoForward(DeleteInstruction(curr));
+			}
+		}
+		else if( currOp == asBC_ADDSi )
+		{
+			// PshVPtr v0, ADDSi -> PshThisMemRef
+			if( instr && instr->op == asBC_PshVPtr && instr->wArg[0] == 0 )
+			{
+				curr->op = asBC_PshThisMemRef;
+				curr->size = asBCTypeSize[asBCInfo[asBC_PshThisMemRef].type];
+				curr->stackInc = asBCInfo[asBC_PshThisMemRef].stackInc;
+				instr = DeleteInstruction(instr);
+			}
+			// PshVPtr vX, ADDSi -> PshVMemRef
+			else if( instr && instr->op == asBC_PshVPtr )
+			{
+				curr->op = asBC_PshVMemRef;
+				curr->wArg[1] = curr->wArg[0];
+				curr->wArg[0] = instr->wArg[0];
+				curr->size = asBCTypeSize[asBCInfo[asBC_PshVMemRef].type];
+				curr->stackInc = asBCInfo[asBC_PshVMemRef].stackInc;
+				instr = DeleteInstruction(instr);
+			}
+			// PSF vX, ADDSi -> PSFVMemRef
+			else if( instr && instr->op == asBC_PSF )
+			{
+				curr->op = asBC_PSFVMemRef;
+				curr->wArg[1] = curr->wArg[0];
+				curr->wArg[0] = instr->wArg[0];
+				curr->size = asBCTypeSize[asBCInfo[asBC_PSFVMemRef].type];
+				curr->stackInc = asBCInfo[asBC_PSFVMemRef].stackInc;
+				instr = DeleteInstruction(instr);
 			}
 		}
 		else if( currOp == asBC_PopRPtr )
