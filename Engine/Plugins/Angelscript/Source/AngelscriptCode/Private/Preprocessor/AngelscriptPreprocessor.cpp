@@ -1218,6 +1218,13 @@ void FAngelscriptPreprocessor::ProcessFunctionMacro(FFile& File, FChunk& Chunk, 
 				continue;
 			}
 
+			if (FunctionDesc->bNetClient || FunctionDesc->bNetMulticast || FunctionDesc->bNetServer)
+			{
+				MacroError(File, Macro, FString::Printf(TEXT("UFUNCTION() %s cannot both be a blueprint event and have network specifiers, this is not supported by Unreal"), *FunctionDesc->FunctionName));
+				bHasError = true;
+				continue;
+			}
+
 			bool bAlreadyHasWrapper = FunctionDesc->bBlueprintEvent;
 
 			if (!bHadCallable)
@@ -1280,10 +1287,9 @@ void FAngelscriptPreprocessor::ProcessFunctionMacro(FFile& File, FChunk& Chunk, 
 #else
 		else if (Spec.Name == PP_NAME_NetMulticast || Spec.Name == PP_NAME_NetServer || Spec.Name == PP_NAME_NetClient)
 		{
-
-			if (FunctionDesc->bBlueprintOverride)
+			if (FunctionDesc->bBlueprintOverride || FunctionDesc->bBlueprintEvent)
 			{
-				MacroError(File, Macro, FString::Printf(TEXT("UFUNCTION() %s cannot both be BlueprintOverride and have network specifiers"), *FunctionDesc->FunctionName));
+				MacroError(File, Macro, FString::Printf(TEXT("UFUNCTION() %s cannot both be a blueprint event and have network specifiers, this is not supported by Unreal"), *FunctionDesc->FunctionName));
 				bHasError = true;
 				continue;
 			}
