@@ -59,6 +59,8 @@ struct ANGELSCRIPTCODE_API FAngelscriptType : TSharedFromThis<FAngelscriptType>
 	static void SetScriptMulticastDelegate(TSharedPtr<FAngelscriptType> Type);
 
 	static class asITypeInfo* ArrayTemplateTypeInfo;
+	static class asITypeInfo* DelegateTypeInfo;
+	static class asITypeInfo* MulticastTypeInfo;
 
 	static TSharedPtr<FAngelscriptType>& ScriptFloatType();
 	static TSharedPtr<FAngelscriptType>& ScriptDoubleType();
