@@ -304,8 +304,23 @@ struct FSpecifier
 	TArray<FSpecifier> List;
 };
 
-static TArray<FSpecifier> ParseSpecifiers(const FString& Str, int32 Start = 0, int32 End = -1);
-static FSpecifier ParseSpecifier(const FString& Str, int32 Start = 0, int32 End = -1)
+bool IsValidSpecifierIdentifier(const FString& Str)
+{
+	// Specifier identifiers can be numeric as well
+	for (int16 Char : Str)
+	{
+		if (!FAngelscriptManager::IsValidIdentifierCharacter(Char)
+			&& Char != '.' && Char != '-' && Char != '|' && Char != ':')
+		{
+			return false;
+		}
+	}
+
+	return !Str.IsEmpty();
+}
+
+static TArray<FSpecifier> ParseSpecifiers(const FString& Str, TArray<FString>& OutErrors, int32 Start = 0, int32 End = -1);
+static FSpecifier ParseSpecifier(const FString& Str, TArray<FString>& OutErrors, int32 Start = 0, int32 End = -1)
 {
 	if (End == -1)
 		End = Str.Len();
@@ -340,7 +355,7 @@ static FSpecifier ParseSpecifier(const FString& Str, int32 Start = 0, int32 End 
 					{
 						bHasList = true;
 						Spec.List = ParseSpecifiers(
-							Str.Mid(BracketStart+1, Pos-BracketStart-1)
+							Str.Mid(BracketStart+1, Pos-BracketStart-1), OutErrors
 						);
 						Pos = End;
 						break;
@@ -350,7 +365,13 @@ static FSpecifier ParseSpecifier(const FString& Str, int32 Start = 0, int32 End 
 			case '=':
 				if (BracketDepth == 0 && !bInQuotes && EqualsPos == -1)
 				{
-					Spec.Name = *(Str.Mid(Start, Pos-Start).TrimStartAndEnd().TrimQuotes());
+					bool bWasQuoted = false;
+					FString NameStr = Str.Mid(Start, Pos-Start).TrimStartAndEnd().TrimQuotes(&bWasQuoted);
+					Spec.Name = *NameStr;
+
+					// Error if the specifier contains spaces but wasn't quoted
+					if (!bWasQuoted && !IsValidSpecifierIdentifier(NameStr))
+						OutErrors.Add(FString::Printf(TEXT("Specifier \"%s\" must be quoted"), *NameStr));
 
 					EqualsPos = Pos;
 				}
@@ -376,15 +397,31 @@ static FSpecifier ParseSpecifier(const FString& Str, int32 Start = 0, int32 End 
 	if (!bHasList)
 	{
 		if (EqualsPos != -1)
-			Spec.Value = Str.Mid(EqualsPos+1, End-EqualsPos-1).TrimStartAndEnd().TrimQuotes();
+		{
+			bool bWasQuoted = false;
+			FString ValueStr = Str.Mid(EqualsPos+1, End-EqualsPos-1).TrimStartAndEnd().TrimQuotes(&bWasQuoted);
+			Spec.Value = ValueStr;
+
+			// Error if the specifier contains spaces but wasn't quoted
+			if (!bWasQuoted && !IsValidSpecifierIdentifier(ValueStr))
+				OutErrors.Add(FString::Printf(TEXT("%s specifier value \"%s\" must be quoted"), *Spec.Name.ToString(), *ValueStr));
+		}
 		else
-			Spec.Name = *(Str.Mid(Start, End-Start).TrimStartAndEnd().TrimQuotes());
+		{
+			bool bWasQuoted = false;
+			FString NameStr = Str.Mid(Start, End-Start).TrimStartAndEnd().TrimQuotes(&bWasQuoted);
+			Spec.Name = FName(*NameStr);
+
+			// Error if the specifier contains spaces but wasn't quoted
+			if (!bWasQuoted && !IsValidSpecifierIdentifier(NameStr))
+				OutErrors.Add(FString::Printf(TEXT("%s specifier value \"%s\" must be quoted"), *Spec.Name.ToString(), *NameStr));
+		}
 	}
 
 	return Spec;
 }
 
-TArray<FSpecifier> ParseSpecifiers(const FString& Str, int32 Start, int32 End)
+TArray<FSpecifier> ParseSpecifiers(const FString& Str, TArray<FString>& OutErrors, int32 Start, int32 End)
 {
 	if (End == -1)
 		End = Str.Len();
@@ -414,7 +451,7 @@ TArray<FSpecifier> ParseSpecifiers(const FString& Str, int32 Start, int32 End)
 			case ',':
 				if (BracketDepth == 0 && !bInQuotes)
 				{
-					Specs.Add(ParseSpecifier(Str, TermPos, Pos));
+					Specs.Add(ParseSpecifier(Str, OutErrors, TermPos, Pos));
 					TermPos = Pos + 1;
 				}
 			break;
@@ -422,7 +459,7 @@ TArray<FSpecifier> ParseSpecifiers(const FString& Str, int32 Start, int32 End)
 	}
 
 	if (TermPos < End)
-		Specs.Add(ParseSpecifier(Str, TermPos, End));
+		Specs.Add(ParseSpecifier(Str, OutErrors, TermPos, End));
 	return Specs;
 }
 
@@ -1184,7 +1221,14 @@ void FAngelscriptPreprocessor::ProcessFunctionMacro(FFile& File, FChunk& Chunk, 
 
 	OnModifyFunctionDefaults.Broadcast(*this, ClassDesc, FunctionDesc);
 
-	TArray<FSpecifier> Specs = ParseSpecifiers(Macro.Arguments);
+	TArray<FString> SpecifierParseErrors;
+	TArray<FSpecifier> Specs = ParseSpecifiers(Macro.Arguments, SpecifierParseErrors);
+	for (FString& Error : SpecifierParseErrors)
+	{
+		MacroError(File, Macro, Error);
+		bHasError = true;
+	}
+
 	for (auto& Spec : Specs)
 	{
 		if (Spec.Name == PP_NAME_BlueprintCallable)
@@ -2007,7 +2051,13 @@ void FAngelscriptPreprocessor::ProcessClassMacro(FFile& File, FChunk& Chunk, FMa
 	if (!ensure(ClassDesc.IsValid()))
 		return;
 
-	TArray<FSpecifier> Specs = ParseSpecifiers(Macro.Arguments);
+	TArray<FString> SpecifierParseErrors;
+	TArray<FSpecifier> Specs = ParseSpecifiers(Macro.Arguments, SpecifierParseErrors);
+	for (FString& Error : SpecifierParseErrors)
+	{
+		MacroError(File, Macro, Error);
+		bHasError = true;
+	}
 
 	for (auto& Spec : Specs)
 	{
@@ -2193,7 +2243,14 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 
 	OnModifyPropertyDefaults.Broadcast(*this, ClassDesc, PropDesc);
 
-	TArray<FSpecifier> Specs = ParseSpecifiers(Macro.Arguments);
+	TArray<FString> SpecifierParseErrors;
+	TArray<FSpecifier> Specs = ParseSpecifiers(Macro.Arguments, SpecifierParseErrors);
+	for (FString& Error : SpecifierParseErrors)
+	{
+		MacroError(File, Macro, Error);
+		bHasError = true;
+	}
+
 	for (auto& Spec : Specs)
 	{
 		if (Spec.Name == PP_NAME_BlueprintReadWrite)
@@ -2592,7 +2649,14 @@ void FAngelscriptPreprocessor::DetectEnum(FFile& File, FChunk& Chunk)
 		}
 		else if (Macro.Type == EMacroType::Enum)
 		{
-			TArray<FSpecifier> Specs = ParseSpecifiers(Macro.Arguments);
+			TArray<FString> SpecifierParseErrors;
+			TArray<FSpecifier> Specs = ParseSpecifiers(Macro.Arguments, SpecifierParseErrors);
+			for (FString& Error : SpecifierParseErrors)
+			{
+				MacroError(File, Macro, Error);
+				bHasError = true;
+			}
+
 			for (auto& Spec : Specs)
 			{
 				if (
@@ -2624,7 +2688,14 @@ void FAngelscriptPreprocessor::DetectEnum(FFile& File, FChunk& Chunk)
 		}
 		else if (Macro.Type == EMacroType::EnumMeta)
 		{
-			TArray<FSpecifier> Specs = ParseSpecifiers(Macro.Arguments);
+			TArray<FString> SpecifierParseErrors;
+			TArray<FSpecifier> Specs = ParseSpecifiers(Macro.Arguments, SpecifierParseErrors);
+			for (FString& Error : SpecifierParseErrors)
+			{
+				MacroError(File, Macro, Error);
+				bHasError = true;
+			}
+
 			for (auto& Spec : Specs)
 				EnumDesc->Meta.Add(TPair<FName,int32>(Spec.Name, Macro.SubjectIndex), Spec.Value);
 
