@@ -144,6 +144,7 @@ FString FAngelscriptClassGenerator::GetUnrealName(bool bIsStruct, const FString&
 static const FString STR_Arg_WorldContext(TEXT("WorldContext"));
 static const FName NAME_Arg_WorldContext("WorldContext");
 static const FName NAME_Arg_AdvancedDisplay("AdvancedDisplay");
+static const FName NAME_Arg_RequiredParameters("RequiredParameters");
 void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& ClassData)
 {
 	// Ignore if we've already analyzed this class
@@ -3431,7 +3432,7 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 		if (AdvancedMeta.Len() != 0)
 		{
 			TArray<FString> AdvancedParams;
-			AdvancedMeta.ParseIntoArray(AdvancedParams, TEXT(","), true);
+			AdvancedMeta.ParseIntoArrayWS(AdvancedParams, TEXT(","), true);
 
 			for (FString& AdvParam : AdvancedParams)
 			{
@@ -3448,6 +3449,28 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 			}
 		}
 #endif
+
+		// Set required parameter display flag on any properties marked that way
+		const FString* RequiredParams = FunctionDesc->Meta.Find(NAME_Arg_RequiredParameters);
+		if (RequiredParams != nullptr && !RequiredParams->IsEmpty())
+		{
+			TArray<FString> ParamNames;
+			RequiredParams->ParseIntoArrayWS(ParamNames, TEXT(","), true);
+
+			for (FString& ParamName : ParamNames)
+			{
+				ParamName.TrimStartAndEndInline();
+
+				for (FProperty* ArgProperty : ArgumentProperties)
+				{
+					if (ArgProperty->GetName() == ParamName)
+					{
+						ArgProperty->PropertyFlags |= CPF_RequiredParm;
+						break;
+					}
+				}
+			}
+		}
 
 		// Link into class
 		NewFunction->Next = NewClass->Children;
