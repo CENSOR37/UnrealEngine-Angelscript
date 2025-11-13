@@ -3563,6 +3563,10 @@ void asCBuilder::LayoutClass(sClassDeclaration* decl)
 			}
 		}
 
+		// If an overloaded assignment operator exists, don't consider the struct POD
+		if (ot->beh.copy != 0 && ot->beh.copy != engine->scriptTypeBehaviours.beh.copy)
+			bIsPOD = false;
+
 		if (bIsPOD)
 		{
 			ot->flags |= asOBJ_POD;
