@@ -188,6 +188,9 @@ void FNativeFunctionRegistrar::RegisterFunctions(class UClass* Class, TConstArra
 	for (const UE::CodeGen::FClassNativeFunction& Function : InFunctions)
 	{
 		Class->AddNativeFunction(UTF8_TO_TCHAR(Function.NameUTF8), Function.Pointer);
+// AS FIX(LV): Expose type-erased method pointers to native C++ methods
+		Class->ASReflectedFunctionPointers.Add(UTF8_TO_TCHAR(Function.NameUTF8), Function.ASFunctionPointers);
+// END AS FIX
 	}
 
 }
@@ -196,13 +199,6 @@ void FNativeFunctionRegistrar::RegisterFunctions(class UClass* Class, const FNam
 	for (; NumFunctions; ++InArray, --NumFunctions)
 	{
 		Class->AddNativeFunction(UTF8_TO_TCHAR(InArray->NameUTF8), InArray->Pointer);
-// HAZE FIX(LV): Expose type-erased method pointers to native C++ methods
-		Class->GenericFuncPtrMap.Add(UTF8_TO_TCHAR(InArray->NameUTF8),
-			TPair<FGenericFuncPtr, ASAutoCaller::FunctionCaller>{
-				InArray->DirectGenericPtr,
-				InArray->Caller
-		});
-// END HAZE FIX
 	}
 }
 #endif // !UE_WITH_CONSTINIT_UOBJECT

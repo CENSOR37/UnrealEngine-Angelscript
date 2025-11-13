@@ -39,14 +39,12 @@ void BindBlueprintCallable(
 #endif
 
 	UClass* OwningClass = CastChecked<UClass>(Function->GetOuter());
-	auto* FuncInMap = OwningClass->GenericFuncPtrMap.Find(Function->GetFName());
+	auto* FuncInMap = OwningClass->ASReflectedFunctionPointers.Find(Function->GetFName());
 
 	// Don't bind functions without a native pointer
 	if (FuncInMap == nullptr)
 		return;
-
-	auto* DirectNativePointer = &FuncInMap->Key;
-	if (!DirectNativePointer->IsBound())
+	if (FuncInMap->CallerPtr == nullptr)
 		return;
 
 #if AS_USE_BIND_DB
@@ -61,10 +59,20 @@ void BindBlueprintCallable(
 		return;
 #endif
 
-	// FGenericFuncPtr is a copy of asSFuncPtr, so do a direct memcpy
-	asSFuncPtr ASFuncPtr;
-	static_assert(sizeof(asSFuncPtr) == sizeof(FGenericFuncPtr), "FGenericFuncPtr must be the same struct as asSFuncPtr");
-	FMemory::Memcpy(&ASFuncPtr, DirectNativePointer, sizeof(asSFuncPtr));
+	FASBindFunctionPointers FunctionPointers;
+	FunctionPointers.FunctionCaller = asFunctionCaller((asFunctionCaller::FunctionCallerPtr)FuncInMap->CallerPtr);
+
+	if (Function->HasAnyFunctionFlags(FUNC_Static))
+	{
+		// Static functions directly have the function pointer in the reflected map
+		FunctionPointers.FunctionPointer = asFUNCTION(FuncInMap->FunctionPointerOrRetriever);
+	}
+	else
+	{
+		// Member methods have a pointer to a retriever function in the map
+		((void(*)(void*))FuncInMap->FunctionPointerOrRetriever)(&FunctionPointers.FunctionPointer);
+		FunctionPointers.FunctionPointer.flag = 3;
+	}
 
 	// Actually bind into angelscript engine
 	if (Signature.bStaticInScript)
@@ -72,13 +80,13 @@ void BindBlueprintCallable(
 		// Some functions have a meta tag to put them in global scope
 		if (Signature.bGlobalScope)
 		{
-			int GlobalFunctionId = FAngelscriptBinds::BindGlobalFunction(Signature.Declaration, ASFuncPtr, FuncInMap->Value);
+			int GlobalFunctionId = FAngelscriptBinds::BindGlobalFunction(Signature.Declaration, FunctionPointers);
 			Signature.ModifyScriptFunction(GlobalFunctionId);
 		}
 
 		// Static functions should be bound as a global function in a namespace
 		FAngelscriptBinds::FNamespace ns(Signature.ClassName);
-		int FunctionId = FAngelscriptBinds::BindGlobalFunction(Signature.Declaration, ASFuncPtr, FuncInMap->Value);
+		int FunctionId = FAngelscriptBinds::BindGlobalFunction(Signature.Declaration, FunctionPointers);
 		Signature.ModifyScriptFunction(FunctionId);
 	}
 	else if (Signature.bStaticInUnreal)
@@ -86,8 +94,8 @@ void BindBlueprintCallable(
 		// This is a static function converted through mixin to a script member function
 		int FunctionId = FAngelscriptBinds::BindMethodDirect(
 			Signature.ClassName,
-			Signature.Declaration, ASFuncPtr,
-			asCALL_CDECL_OBJFIRST, FuncInMap->Value);
+			Signature.Declaration, FunctionPointers.FunctionPointer,
+			asCALL_CDECL_OBJFIRST, FunctionPointers);
 		Signature.ModifyScriptFunction(FunctionId);
 	}
 	else
@@ -95,7 +103,7 @@ void BindBlueprintCallable(
 		// Member methods should be bound as THISCALL
 		int FunctionId = FAngelscriptBinds::BindMethodDirect(
 			InType->GetAngelscriptTypeName(),
-			Signature.Declaration, ASFuncPtr, asCALL_THISCALL, FuncInMap->Value);
+			Signature.Declaration, FunctionPointers.FunctionPointer, asCALL_THISCALL, FunctionPointers);
 		Signature.ModifyScriptFunction(FunctionId);
 	}
 

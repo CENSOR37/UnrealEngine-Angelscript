@@ -3,11 +3,16 @@
 #include "CoreMinimal.h"
 #include "UObject/Class.h"
 
+#include "Traits/IsTEnumAsByte.h"
+#include "Templates/IsEnum.h"
+#include "Templates/UnrealTypeTraits.h"
+
 // Unfortunately we need Angelscript here, since we need access
 // to asSMethodPtr to make the template magic work.
 // Dependency inversion on the bind event means we 
 // don't really include this file outside the Binds folder
 // though, thankfully.
+
 #include "AngelscriptInclude.h"
 #include "AngelscriptBindDatabase.h"
 #include "AngelscriptBindString.h"
@@ -35,56 +40,133 @@
 #endif
 
 #define AS_STRINGIZE(x) #x
+#define AS_CALLER(Function) FASBindFunctionPointers::GetThunk<decltype(Function), Function>(Function)
+
+#define FUNC_NOJIT(Name) AS_CALLER(&Name)
+#define FUNCPR_NOJIT(Ret,Name,Args) AS_CALLER((Ret(*)Args)&Name)
+#define METHOD_NOJIT(Cls,Name) AS_CALLER(&Cls::Name)
+#define METHODPR_NOJIT(Ret,Cls,Name,Args) AS_CALLER((Ret(Cls::*)Args)&Cls::Name)
 
 #if AS_CAN_GENERATE_JIT
-#define METHODPR(Ret,Cls,Name,Args) ((Ret(Cls::*)Args)&Cls::Name), AS_STRINGIZE(Cls), AS_STRINGIZE(Name), false
-#define METHODPR_TRIVIAL(Ret,Cls,Name,Args) ((Ret(Cls::*)Args)&Cls::Name), AS_STRINGIZE(Cls), AS_STRINGIZE(Name), true
-#define METHOD(Cls,Name) (&Cls::Name), AS_STRINGIZE(Cls), AS_STRINGIZE(Name), false
-#define METHOD_TRIVIAL(Cls,Name) (&Cls::Name), AS_STRINGIZE(Cls), AS_STRINGIZE(Name), true
-#define FUNCPR(Ret,Name,Args) ((Ret(*)Args)&Name), AS_STRINGIZE(Name), false
-#define FUNCPR_TRIVIAL(Ret,Name,Args) ((Ret(*)Args)&Name), AS_STRINGIZE(Name), true
-#define FUNC(Name) (&Name), AS_STRINGIZE(Name), false
-#define FUNC_TRIVIAL(Name) (&Name), AS_STRINGIZE(Name), true
-#define FUNC_CUSTOMNATIVE(Name, CustomNative) (&Name), AS_STRINGIZE(CustomNative), false
-#define FUNC_TRIVIAL_CUSTOMNATIVE(Name, CustomNative) (&Name), AS_STRINGIZE(CustomNative), true
+#define METHODPR(Ret,Cls,Name,Args) AS_CALLER((Ret(Cls::*)Args)&Cls::Name), AS_STRINGIZE(Cls), AS_STRINGIZE(Name), false
+#define METHODPR_TRIVIAL(Ret,Cls,Name,Args) AS_CALLER((Ret(Cls::*)Args)&Cls::Name), AS_STRINGIZE(Cls), AS_STRINGIZE(Name), true
+#define METHOD(Cls,Name) AS_CALLER(&Cls::Name), AS_STRINGIZE(Cls), AS_STRINGIZE(Name), false
+#define METHOD_TRIVIAL(Cls,Name) AS_CALLER(&Cls::Name), AS_STRINGIZE(Cls), AS_STRINGIZE(Name), true
+#define FUNCPR(Ret,Name,Args) AS_CALLER((Ret(*)Args)&Name), AS_STRINGIZE(Name), false
+#define FUNCPR_TRIVIAL(Ret,Name,Args) AS_CALLER((Ret(*)Args)&Name), AS_STRINGIZE(Name), true
+#define FUNC(Name) AS_CALLER(&Name), AS_STRINGIZE(Name), false
+#define FUNC_TRIVIAL(Name) AS_CALLER(&Name), AS_STRINGIZE(Name), true
+#define FUNC_CUSTOMNATIVE(Name, CustomNative) AS_CALLER(&Name), AS_STRINGIZE(CustomNative), false
+#define FUNC_TRIVIAL_CUSTOMNATIVE(Name, CustomNative) AS_CALLER(&Name), AS_STRINGIZE(CustomNative), true
 #else
-#define METHODPR(Ret,Cls,Name,Args) ((Ret(Cls::*)Args)&Cls::Name)
-#define METHODPR_TRIVIAL(Ret,Cls,Name,Args) ((Ret(Cls::*)Args)&Cls::Name)
-#define METHOD(Cls,Name) (&Cls::Name)
-#define METHOD_TRIVIAL(Cls,Name) (&Cls::Name)
-#define FUNCPR(Ret,Name,Args) ((Ret(*)Args)&Name)
-#define FUNCPR_TRIVIAL(Ret,Name,Args) ((Ret(*)Args)&Name)
-#define FUNC(Name) (&Name)
-#define FUNC_TRIVIAL(Name) (&Name)
-#define FUNC_CUSTOMNATIVE(Name, CustomNative) (&Name)
-#define FUNC_TRIVIAL_CUSTOMNATIVE(Name, CustomNative) (&Name)
+#define METHODPR(Ret,Cls,Name,Args) AS_CALLER((Ret(Cls::*)Args)&Cls::Name)
+#define METHODPR_TRIVIAL(Ret,Cls,Name,Args) AS_CALLER((Ret(Cls::*)Args)&Cls::Name)
+#define METHOD(Cls,Name) AS_CALLER(&Cls::Name)
+#define METHOD_TRIVIAL(Cls,Name) AS_CALLER(&Cls::Name)
+#define FUNCPR(Ret,Name,Args) AS_CALLER((Ret(*)Args)&Name)
+#define FUNCPR_TRIVIAL(Ret,Name,Args) AS_CALLER((Ret(*)Args)&Name)
+#define FUNC(Name) AS_CALLER(&Name)
+#define FUNC_TRIVIAL(Name) AS_CALLER(&Name)
+#define FUNC_CUSTOMNATIVE(Name, CustomNative) AS_CALLER(&Name)
+#define FUNC_TRIVIAL_CUSTOMNATIVE(Name, CustomNative) AS_CALLER(&Name)
 #endif
 
-/* Template metamagic for determining function pointer type from lambda. */
-template<class> struct TRemoveFuncConst;
-template<class Value, class... Args>
-struct TRemoveFuncConst<Value(Args...)>
+struct FASBindFunctionPointers
 {
-	using Type = Value(CDECL *)(Args...);
-};
+	asSFuncPtr FunctionPointer;
+	asFunctionCaller FunctionCaller;
 
-template<class Value, class... Args>
-struct TRemoveFuncConst<Value(Args...) const>
-{
-	using Type = Value(CDECL *)(Args...);
-};
+	int GetCallConv() const
+	{
+		if (FunctionPointer.flag == 3)
+			return asCALL_THISCALL;
+		else if (FunctionPointer.flag == 2)
+			return asCALL_CDECL_OBJFIRST;
+		else
+			return asCALL_GENERIC;
+	}
 
-template< class > struct TRemoveMethodPtr;
-template< class C, class T > struct TRemoveMethodPtr< T C::* >
-{
-	typedef typename TRemoveFuncConst<T>::Type Type;
-};
+	template<typename FunctionPointerType, FunctionPointerType FunctionPointer, typename ReturnType, typename... ParamTypes>
+	static FASBindFunctionPointers GetThunk(ReturnType(*FunctionPtr)(ParamTypes...))
+	{
+		return FASBindFunctionPointers{
+			asFUNCTION(FunctionPointer),
+			&ASAutoCaller::RedirectFunctionCallerThunk<FunctionPointerType, FunctionPointer, ReturnType, ParamTypes...>
+		};
+	}
 
-template< class T > struct TLambdaFuncPtr
-{
-	typedef typename TRemoveMethodPtr< decltype(&T::operator()) >::Type Type;
-};
+	template<typename FunctionPointerType, FunctionPointerType FunctionPointer, typename ReturnType, typename... ParamTypes, typename ObjectType>
+	static FASBindFunctionPointers GetThunk(ReturnType(ObjectType::*FunctionPtr)(ParamTypes...))
+	{
+		return FASBindFunctionPointers{
+			asSMethodPtr<sizeof(FunctionPointerType)>::Convert(FunctionPointer),
+			&ASAutoCaller::RedirectMethodCallerThunk<FunctionPointerType, FunctionPointer, ReturnType, ObjectType, ParamTypes...>
+		};
+	}
 
+	template<typename FunctionPointerType, FunctionPointerType FunctionPointer, typename ReturnType, typename... ParamTypes, typename ObjectType>
+	static FASBindFunctionPointers GetThunk(ReturnType(ObjectType::*FunctionPtr)(ParamTypes...) const)
+	{
+		return FASBindFunctionPointers{
+			asSMethodPtr<sizeof(FunctionPointerType)>::Convert(FunctionPointer),
+			&ASAutoCaller::RedirectMethodCallerThunk<FunctionPointerType, FunctionPointer, ReturnType, ObjectType, ParamTypes...>
+		};
+	}
+
+	template<typename FunctionPointerType, FunctionPointerType FunctionPointer, typename ReturnType, typename... ParamTypes, typename ObjectType>
+	static FASBindFunctionPointers GetThunk(ReturnType(ObjectType::*FunctionPtr)(ParamTypes...) const&)
+	{
+		return FASBindFunctionPointers{
+			asSMethodPtr<sizeof(FunctionPointerType)>::Convert(FunctionPointer),
+			&ASAutoCaller::RedirectMethodCallerThunk<FunctionPointerType, FunctionPointer, ReturnType, ObjectType, ParamTypes...>
+		};
+	}
+
+	template<typename ReturnType, typename... ParamTypes>
+	static FASBindFunctionPointers GetRaw(ReturnType(*FunctionPtr)(ParamTypes...))
+	{
+		return FASBindFunctionPointers{
+			asFUNCTION(FunctionPtr),
+			&ASAutoCaller::RedirectFunctionCallerRaw<ReturnType, ParamTypes...>
+		};
+	}
+
+	template<typename ReturnType, typename... ParamTypes, typename ObjectType>
+	static FASBindFunctionPointers GetRaw(ReturnType(ObjectType::*FunctionPtr)(ParamTypes...))
+	{
+		return FASBindFunctionPointers{
+			asSMethodPtr<sizeof(FunctionPtr)>::Convert(FunctionPtr),
+			(asFunctionCaller::MethodCallerPtr)&ASAutoCaller::RedirectMethodCallerRaw<ReturnType, ObjectType, ParamTypes...>
+		};
+	}
+
+	template<typename ReturnType, typename... ParamTypes, typename ObjectType>
+	static FASBindFunctionPointers GetRaw(ReturnType(ObjectType::*FunctionPtr)(ParamTypes...) const)
+	{
+		return FASBindFunctionPointers{
+			asSMethodPtr<sizeof(FunctionPtr)>::Convert(FunctionPtr),
+			(asFunctionCaller::MethodCallerPtr)&ASAutoCaller::RedirectMethodCallerRaw<ReturnType, ObjectType, ParamTypes...>
+		};
+	}
+
+	template<typename ReturnType, typename... ParamTypes, typename ObjectType>
+	static FASBindFunctionPointers GetRaw(ReturnType(ObjectType::*FunctionPtr)(ParamTypes...) const&)
+	{
+		return FASBindFunctionPointers{
+			asSMethodPtr<sizeof(FunctionPtr)>::Convert(FunctionPtr),
+			(asFunctionCaller::MethodCallerPtr)&ASAutoCaller::RedirectMethodCallerRaw<ReturnType, ObjectType, ParamTypes...>
+		};
+	}
+
+	template<typename T>
+	static FASBindFunctionPointers GetLambda(T Lambda)
+	{
+		return GetThunk<
+			decltype(+T{}),
+			+T{}
+		>(+T{});
+	}
+};
 
 struct FBindFlags
 {
@@ -150,86 +232,93 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 		return ValueClass(Name, Flags, Size);
 	}
 
-	template<typename C, typename Value, typename... Args>
-	inline void Method(FBindString Signature, Value(C::*Fun)(Args...), void* UserData = nullptr)
+	inline int Method(FBindString Signature, FASBindFunctionPointers FunctionPointers, void* UserData = nullptr)
 	{
-		return BindMethod(Signature, asSMethodPtr<sizeof(void(C::*)())>::Convert((void(C::*)())(Fun)), ASAutoCaller::MakeFunctionCaller(Fun), UserData);
+		return BindMethod(Signature, FunctionPointers, UserData);
 	}
 
-	template<typename C, typename Value, typename... Args>
-	inline void Method(FBindString Signature, Value(C::*Fun)(Args...)const, void* UserData = nullptr)
+	inline int Method(FBindString Signature, FASBindFunctionPointers FunctionPointers, FBindString FunctionName, bool bTrivial, void* UserData = nullptr)
 	{
-		return BindMethod(Signature, asSMethodPtr<sizeof(void(C::*)())>::Convert((void(C::*)())(Fun)), ASAutoCaller::MakeFunctionCaller(Fun), UserData);
+		int FunctionId = BindMethod(Signature, FunctionPointers, UserData);
+		SCRIPT_NATIVE_FUNCTION(FunctionName.ToCString_EnsureConstant(), bTrivial);
+		checkf(FunctionPointers.FunctionPointer.flag == 2, TEXT("Method must be bound using a METHOD() macro instead of FUNC() macro"));
+		return FunctionId;
 	}
 
-	template<typename C, typename Value, typename... Args>
-	inline void Method(FBindString Signature, Value(C::*Fun)(Args...)const&, void* UserData = nullptr)
+	inline int Method(FBindString Signature, FASBindFunctionPointers FunctionPointers, const FAngelscriptType::FBindParams& BindParams, void* UserData = nullptr)
 	{
-		return BindMethod(Signature, asSMethodPtr<sizeof(void(C::*)())>::Convert((void(C::*)())(Fun)), ASAutoCaller::MakeFunctionCaller(Fun), UserData);
+		return BindMethod(Signature, FunctionPointers, BindParams, UserData);
 	}
 
-	template<typename Value, typename... Args>
-	inline int Method(FBindString Signature, Value(CDECL *fun)(Args...), void* UserData = nullptr)
+	inline int Method(FBindString Signature, FASBindFunctionPointers FunctionPointers, FBindString FunctionName, bool bTrivial, const FAngelscriptType::FBindParams& BindParams, void* UserData = nullptr)
 	{
-		return BindExternMethod(Signature, asFUNCTION(fun), ASAutoCaller::MakeFunctionCaller(fun), UserData);
+		int FunctionId = BindMethod(Signature, FunctionPointers, BindParams, UserData);
+		SCRIPT_NATIVE_FUNCTION(FunctionName.ToCString_EnsureConstant(), bTrivial);
+		checkf(FunctionPointers.FunctionPointer.flag == 2, TEXT("Method must be bound using a METHOD() macro instead of FUNC() macro"));
+		return FunctionId;
 	}
 
-	template<typename C, typename Value, typename... Args>
-	inline void Method(FBindString Signature, Value(C::*Fun)(Args...)const, FBindString MethodClass, FBindString MethodName, bool bTrivial, void* UserData = nullptr)
+	inline int Method(FBindString Signature, FASBindFunctionPointers FunctionPointers, FBindString MethodClass, FBindString MethodName, bool bTrivial, void* UserData = nullptr)
 	{
-		BindMethod(Signature, asSMethodPtr<sizeof(void(C::*)())>::Convert((void(C::*)())(Fun)), ASAutoCaller::MakeFunctionCaller(Fun), UserData);
+		int FunctionId = BindMethod(Signature, FunctionPointers, UserData);
 		SCRIPT_NATIVE_METHOD(*this, MethodName.ToCString_EnsureConstant(), bTrivial);
+		checkf(FunctionPointers.FunctionPointer.flag == 3, TEXT("Static function must be bound using a FUNC() macro instead of METHOD() macro"));
+		return FunctionId;
 	}
 
 	template<typename C, typename Value, typename... Args>
-	inline void Method(FBindString Signature, Value(C::*Fun)(Args...), FBindString MethodClass, FBindString MethodName, bool bTrivial, void* UserData = nullptr)
+	inline int Method(FBindString Signature, Value(C::*Fun)(Args...)const, void* UserData = nullptr)
 	{
-		BindMethod(Signature, asSMethodPtr<sizeof(void(C::*)())>::Convert((void(C::*)())(Fun)), ASAutoCaller::MakeFunctionCaller(Fun), UserData);
-		SCRIPT_NATIVE_METHOD(*this, MethodName.ToCString_EnsureConstant(), bTrivial);
+		return BindMethod(Signature, FASBindFunctionPointers::GetRaw(Fun), UserData);
 	}
 
 	template<typename C, typename Value, typename... Args>
-	inline void Method(FBindString Signature, Value(C::*Fun)(Args...)const&, FBindString MethodClass, FBindString MethodName, bool bTrivial, void* UserData = nullptr)
+	inline int Method(FBindString Signature, Value(C::*Fun)(Args...)const&, void* UserData = nullptr)
 	{
-		BindMethod(Signature, asSMethodPtr<sizeof(void(C::*)())>::Convert((void(C::*)())(Fun)), ASAutoCaller::MakeFunctionCaller(Fun), UserData);
-		SCRIPT_NATIVE_METHOD(*this, MethodName.ToCString_EnsureConstant(), bTrivial);
+		return BindMethod(Signature, FASBindFunctionPointers::GetRaw(Fun), UserData);
+	}
+
+	template<typename C, typename Value, typename... Args>
+	inline int Method(FBindString Signature, Value(C::*Fun)(Args...), void* UserData = nullptr)
+	{
+		return BindMethod(Signature, FASBindFunctionPointers::GetRaw(Fun), UserData);
 	}
 
 	template<typename Value, typename... Args>
-	inline int Method(FBindString Signature, Value(CDECL *fun)(Args...), FBindString FuncName, bool bTrivial, void* UserData = nullptr)
+	inline int Method(FBindString Signature, Value(CDECL *Fun)(Args...), void* UserData = nullptr)
 	{
-		int Result = BindExternMethod(Signature, asFUNCTION(fun), ASAutoCaller::MakeFunctionCaller(fun), UserData);
-		SCRIPT_NATIVE_FUNCTION(FuncName.ToCString_EnsureConstant(), bTrivial);
-		return Result;
-	}
-
-	template<typename Value, typename... Args>
-	inline int Method(FBindString Signature, Value(CDECL *fun)(Args...), FBindString FuncName, bool bTrivial, const FAngelscriptType::FBindParams& BindParams, void* UserData = nullptr)
-	{
-		int Result = BindExternMethod(Signature, asFUNCTION(fun), BindParams, ASAutoCaller::MakeFunctionCaller(fun), UserData);
-		SCRIPT_NATIVE_FUNCTION(FuncName.ToCString_EnsureConstant(), bTrivial);
-		return Result;
-	}
-
-	template<typename Value, typename... Args>
-	inline int Method(FBindString Signature, Value(CDECL *fun)(Args...), const FAngelscriptType::FBindParams& BindParams, void* UserData = nullptr)
-	{
-		int Result = BindExternMethod(Signature, asFUNCTION(fun), BindParams, ASAutoCaller::MakeFunctionCaller(fun), UserData);
-		return Result;
+		return BindMethod(Signature, FASBindFunctionPointers::GetRaw(Fun), UserData);
 	}
 
 	template<typename T>
 	inline int Method(FBindString Signature, T Function, void* UserData = nullptr)
 	{
-		auto FunctionPointer = (typename TLambdaFuncPtr<T>::Type)Function;
-		return BindExternMethod(Signature, asFUNCTION(FunctionPointer), ASAutoCaller::MakeFunctionCaller(FunctionPointer), UserData);
+		return BindMethod(Signature, FASBindFunctionPointers::GetLambda(Function), UserData);
 	}
 
-	template<typename T>
-	inline int Method(FBindString Signature, T Function, const FAngelscriptType::FBindParams& BindParams, void* UserData = nullptr)
+	template<typename Value, typename... Args>
+	inline void Destructor(FBindString Signature, Value(CDECL *Fun)(Args...), void* UserData = nullptr)
 	{
-		auto FunctionPointer = (typename TLambdaFuncPtr<T>::Type)Function;
-		return BindExternMethod(Signature, asFUNCTION(FunctionPointer), BindParams, ASAutoCaller::MakeFunctionCaller(FunctionPointer), UserData);
+		BindBehaviour(asBEHAVE_DESTRUCT, Signature, FASBindFunctionPointers::GetRaw(Fun), UserData);
+	}
+
+	template<typename Value, typename... Args>
+	inline void Constructor(FBindString Signature, Value(CDECL *Fun)(Args...), void* UserData = nullptr)
+	{
+		BindBehaviour(asBEHAVE_CONSTRUCT, Signature, FASBindFunctionPointers::GetRaw(Fun), UserData);
+	}
+
+	template<typename Value, typename... Args>
+	inline void ImplicitConstructor(FBindString Signature, Value(CDECL *Fun)(Args...), void* UserData = nullptr)
+	{
+		BindBehaviour(asBEHAVE_CONSTRUCT, Signature, FASBindFunctionPointers::GetRaw(Fun), UserData);
+		MarkAsImplicitConstructor();
+	}
+
+	template<typename Value, typename... Args>
+	inline void Factory(FBindString Signature, Value(CDECL *Fun)(Args...), void* UserData = nullptr)
+	{
+		Factory(Signature, FASBindFunctionPointers::GetRaw(Fun), UserData);
 	}
 
 	void GenericMethod(FBindString Signature, void(CDECL *Fun)(asIScriptGeneric*), void* UserData);
@@ -237,7 +326,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 	template<typename T>
 	inline void GenericMethod(FBindString Signature, T Function, void* UserData)
 	{
-		return GenericMethod(Signature, (typename TLambdaFuncPtr<T>::Type)Function, UserData);
+		return GenericMethod(Signature, +Function, UserData);
 	}
 
 	template<typename C, typename T>
@@ -256,67 +345,60 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 		return BindProperty(Signature, Offset, BindParams);
 	}
 
-	template<typename Value, typename... Args>
-	inline void Factory(FBindString Signature, Value(CDECL *Fun)(Args...), void* UserData = nullptr)
+	inline void Factory(FBindString Signature, FASBindFunctionPointers FunctionPointers, void* UserData = nullptr)
 	{
-		return BindStaticBehaviour(asBEHAVE_FACTORY, Signature, asFUNCTION(Fun), ASAutoCaller::MakeFunctionCaller(Fun), UserData);
+		return BindStaticBehaviour(asBEHAVE_FACTORY, Signature, FunctionPointers, UserData);
 	}
 
-	template<typename Value, typename... Args>
-	inline void Destructor(FBindString Signature, Value(CDECL *Fun)(Args...), void* UserData = nullptr)
+	inline void Destructor(FBindString Signature, FASBindFunctionPointers FunctionPointers, void* UserData = nullptr)
 	{
-		BindExternBehaviour(asBEHAVE_DESTRUCT, Signature, asFUNCTION(Fun), ASAutoCaller::MakeFunctionCaller(Fun), UserData);
+		BindBehaviour(asBEHAVE_DESTRUCT, Signature, FunctionPointers, UserData);
 	}
 
-	template<typename Value, typename... Args>
-	inline void Destructor(FBindString Signature, Value(CDECL *Fun)(Args...), FBindString FuncName, bool bTrivial, void* UserData = nullptr)
+	inline void Destructor(FBindString Signature, FASBindFunctionPointers FunctionPointers, FBindString FuncName, bool bTrivial, void* UserData = nullptr)
 	{
-		BindExternBehaviour(asBEHAVE_DESTRUCT, Signature, asFUNCTION(Fun), ASAutoCaller::MakeFunctionCaller(Fun), UserData);
+		BindBehaviour(asBEHAVE_DESTRUCT, Signature, FunctionPointers, UserData);
 		SCRIPT_NATIVE_FUNCTION(FuncName.ToCString_EnsureConstant(), bTrivial);
 	}
 
 	template<typename T>
 	inline void Destructor(FBindString Signature, T Function, void* UserData = nullptr)
 	{
-		Destructor(Signature, (typename TLambdaFuncPtr<T>::Type)Function, UserData);
+		Destructor(Signature, FASBindFunctionPointers::GetLambda(Function), UserData);
 	}
 
 	template<typename T>
 	inline void Factory(FBindString Signature, T Function, void* UserData = nullptr)
 	{
-		return Factory(Signature, (typename TLambdaFuncPtr<T>::Type)Function, UserData);
+		return Factory(Signature, FASBindFunctionPointers::GetLambda(Function), UserData);
 	}
 
-	template<typename Value, typename... Args>
-	inline void Constructor(FBindString Signature, Value(CDECL *Fun)(Args...), void* UserData = nullptr)
+	inline void Constructor(FBindString Signature, FASBindFunctionPointers FunctionPointers, void* UserData = nullptr)
 	{
-		return BindExternBehaviour(asBEHAVE_CONSTRUCT, Signature, asFUNCTION(Fun), ASAutoCaller::MakeFunctionCaller(Fun), UserData);
+		return BindBehaviour(asBEHAVE_CONSTRUCT, Signature, FunctionPointers, UserData);
 	}
 
-	template<typename Value, typename... Args>
-	inline void Constructor(FBindString Signature, Value(CDECL *Fun)(Args...), FBindString FuncName, bool bTrivial, void* UserData = nullptr)
+	inline void Constructor(FBindString Signature, FASBindFunctionPointers FunctionPointers, FBindString FuncName, bool bTrivial, void* UserData = nullptr)
 	{
-		BindExternBehaviour(asBEHAVE_CONSTRUCT, Signature, asFUNCTION(Fun), ASAutoCaller::MakeFunctionCaller(Fun), UserData);
+		BindBehaviour(asBEHAVE_CONSTRUCT, Signature, FunctionPointers, UserData);
 		SCRIPT_NATIVE_FUNCTION(FuncName.ToCString_EnsureConstant(), bTrivial);
 	}
 
 	template<typename T>
 	inline void Constructor(FBindString Signature, T Function, void* UserData = nullptr)
 	{
-		return Constructor(Signature, (typename TLambdaFuncPtr<T>::Type)Function, UserData);
+		return Constructor(Signature, FASBindFunctionPointers::GetLambda(Function), UserData);
 	}
 
-	template<typename Value, typename... Args>
-	inline void ImplicitConstructor(FBindString Signature, Value(CDECL *Fun)(Args...), void* UserData = nullptr)
+	inline void ImplicitConstructor(FBindString Signature, FASBindFunctionPointers FunctionPointers, void* UserData = nullptr)
 	{
-		BindExternBehaviour(asBEHAVE_CONSTRUCT, Signature, asFUNCTION(Fun), ASAutoCaller::MakeFunctionCaller(Fun), UserData);
+		BindBehaviour(asBEHAVE_CONSTRUCT, Signature, FunctionPointers, UserData);
 		MarkAsImplicitConstructor();
 	}
 
-	template<typename Value, typename... Args>
-	inline void ImplicitConstructor(FBindString Signature, Value(CDECL *Fun)(Args...), FBindString FuncName, bool bTrivial, void* UserData = nullptr)
+	inline void ImplicitConstructor(FBindString Signature, FASBindFunctionPointers FunctionPointers, FBindString FuncName, bool bTrivial, void* UserData = nullptr)
 	{
-		BindExternBehaviour(asBEHAVE_CONSTRUCT, Signature, asFUNCTION(Fun), ASAutoCaller::MakeFunctionCaller(Fun), UserData);
+		BindBehaviour(asBEHAVE_CONSTRUCT, Signature, FunctionPointers, UserData);
 		SCRIPT_NATIVE_FUNCTION(FuncName.ToCString_EnsureConstant(), bTrivial);
 		MarkAsImplicitConstructor();
 	}
@@ -324,47 +406,59 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 	template<typename T>
 	inline void ImplicitConstructor(FBindString Signature, T Function, void* UserData = nullptr)
 	{
-		ImplicitConstructor(Signature, (typename TLambdaFuncPtr<T>::Type)Function, UserData);
+		ImplicitConstructor(Signature, FASBindFunctionPointers::GetLambda(Function), UserData);
 	}
 
-	template<typename Value, typename... Args>
-	inline void TemplateCallback(FBindString Signature, Value(CDECL *Fun)(Args...))
+	inline void TemplateCallback(FBindString Signature, FASBindFunctionPointers FunctionPointers)
 	{
-		return BindStaticBehaviour(asBEHAVE_TEMPLATE_CALLBACK, Signature, asFUNCTION(Fun), ASAutoCaller::MakeFunctionCaller(Fun));
+		return BindStaticBehaviour(asBEHAVE_TEMPLATE_CALLBACK, Signature, FunctionPointers);
 	}
 
 	template<typename T>
 	inline void TemplateCallback(FBindString Signature, T Function)
 	{
-		return TemplateCallback(Signature, (typename TLambdaFuncPtr<T>::Type)Function);
+		return TemplateCallback(Signature, FASBindFunctionPointers::GetLambda(Function));
 	}
 
 	/* 
 	* Global binding
 	*/
-	template<typename Value, typename... Args>
-	static inline int BindGlobalFunction(FBindString Signature, Value(*Fun)(Args...), void* UserData = nullptr)
+	static inline int BindGlobalFunction(FBindString Signature, FASBindFunctionPointers FunctionPointers, void* UserData = nullptr)
 	{
-		return BindGlobalFunction(Signature, asFUNCTION(Fun), ASAutoCaller::MakeFunctionCaller(Fun), UserData);
+		return BindGlobalFunctionCallable(Signature, FunctionPointers, UserData);
 	}
 
-	template<typename Value, typename... Args>
-	static inline int BindGlobalFunction(FBindString Signature, Value(*Fun)(Args...), FBindString FuncName, bool bTrivial, void* UserData = nullptr)
+	static inline int BindGlobalFunction(FBindString Signature, FASBindFunctionPointers FunctionPointers, FBindString FuncName, bool bTrivial, void* UserData = nullptr)
 	{
-		return BindGlobalFunction(Signature, asFUNCTION(Fun), FuncName, bTrivial, ASAutoCaller::MakeFunctionCaller(Fun), UserData);
+		int FunctionId = BindGlobalFunctionCallable(Signature, FunctionPointers, UserData);
+		SCRIPT_NATIVE_FUNCTION(FuncName.ToCString_EnsureConstant(), bTrivial);
+		return FunctionId;
 	}
 
 	template<typename T>
 	static inline int BindGlobalFunction(FBindString Signature, T Function, void* UserData = nullptr)
 	{
-		auto FuncPtr = (typename TLambdaFuncPtr<T>::Type)Function;
-		return BindGlobalFunction(Signature, asFUNCTION(FuncPtr), ASAutoCaller::MakeFunctionCaller(FuncPtr), UserData);
+		return BindGlobalFunctionCallable(Signature, FASBindFunctionPointers::GetLambda(Function), UserData);
 	}
 
 	template<typename T>
 	static inline int BindGlobalGenericFunction(FBindString Signature, T Function, void* UserData = nullptr)
 	{
-		return BindGlobalGenericFunction(Signature, (typename TLambdaFuncPtr<T>::Type)Function, UserData);
+		return BindGlobalGenericFunction(Signature, +Function, UserData);
+	}
+
+	template<typename Value, typename... Args>
+	static inline int BindGlobalFunction(FBindString Signature, Value(CDECL *Fun)(Args...), void* UserData = nullptr)
+	{
+		return BindGlobalFunctionCallable(Signature, FASBindFunctionPointers::GetRaw(Fun), UserData);
+	}
+
+	template<typename Value, typename... Args>
+	static inline int BindGlobalFunction(FBindString Signature, Value(CDECL *Fun)(Args...), FBindString FuncName, bool bTrivial, void* UserData = nullptr)
+	{
+		int FunctionId = BindGlobalFunctionCallable(Signature, FASBindFunctionPointers::GetRaw(Fun), UserData);
+		SCRIPT_NATIVE_FUNCTION(FuncName.ToCString_EnsureConstant(), bTrivial);
+		return FunctionId;
 	}
 
 	/**
@@ -442,12 +536,11 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 		bool HasFunction(FBindString FunctionName) const;
 	};
 
-	static int BindGlobalFunction(FBindString Signature, asSFuncPtr Function, ASAutoCaller::FunctionCaller Caller, void* UserData = nullptr);
-	static int BindGlobalFunction(FBindString Signature, asSFuncPtr Function, FBindString FuncName, bool bTrivial, ASAutoCaller::FunctionCaller Caller, void* UserData = nullptr);
-	static int BindGlobalFunctionDirect(FBindString Signature, asSFuncPtr Function, asECallConvTypes CallConv, ASAutoCaller::FunctionCaller Caller, void* UserData = nullptr);
+	static int BindGlobalFunctionCallable(FBindString Signature, FASBindFunctionPointers FunctionPointers, void* UserData = nullptr);
+	static int BindGlobalFunctionDirect(FBindString Signature, asSFuncPtr Function, asECallConvTypes CallConv, FASBindFunctionPointers FunctionPointers, void* UserData = nullptr);
 	static int BindGlobalGenericFunction(FBindString Signature, void(CDECL* Function)(asIScriptGeneric*), void* UserData = nullptr);
 	static void BindGlobalVariable(FBindString Signature, const void* Address);
-	static int BindMethodDirect(FBindString ClassName, FBindString Signature, asSFuncPtr Function, asECallConvTypes CallConv, ASAutoCaller::FunctionCaller Caller, void* UserData = nullptr);
+	static int BindMethodDirect(FBindString ClassName, FBindString Signature, asSFuncPtr Function, asECallConvTypes CallConv, FASBindFunctionPointers FunctionPointers, void* UserData = nullptr);
 
 	static int CompileOutInTest(int FunctionId);
 	static int CompileOutIfNoLog(int FunctionId);
@@ -500,12 +593,10 @@ private:
 	FBindString ClassName;
 	asITypeInfo* ScriptType = nullptr;
 
-	void BindBehaviour(asEBehaviours Beh, FBindString Signature, asSFuncPtr Ptr, ASAutoCaller::FunctionCaller Caller);
-	void BindExternBehaviour(asEBehaviours Beh, FBindString Signature, asSFuncPtr Ptr, ASAutoCaller::FunctionCaller Caller, void* UserData = nullptr);
-	void BindStaticBehaviour(asEBehaviours Beh, FBindString Signature, asSFuncPtr Ptr, ASAutoCaller::FunctionCaller Caller, void* UserData = nullptr);
-	void BindMethod(FBindString Signature, asSFuncPtr Ptr, ASAutoCaller::FunctionCaller Caller, void* UserData = nullptr);
-	int BindExternMethod(FBindString Signature, asSFuncPtr Ptr, ASAutoCaller::FunctionCaller Caller, void* UserData = nullptr);
-	int BindExternMethod(FBindString Signature, asSFuncPtr Ptr, const FAngelscriptType::FBindParams& BindParams, ASAutoCaller::FunctionCaller Caller, void* UserData = nullptr);
+	void BindBehaviour(asEBehaviours Beh, FBindString Signature, FASBindFunctionPointers Caller, void* UserData = nullptr);
+	void BindStaticBehaviour(asEBehaviours Beh, FBindString Signature, FASBindFunctionPointers Caller, void* UserData = nullptr);
+	int BindMethod(FBindString Signature, FASBindFunctionPointers Caller, void* UserData = nullptr);
+	int BindMethod(FBindString Signature, FASBindFunctionPointers Caller, const FAngelscriptType::FBindParams& BindParams, void* UserData = nullptr);
 	void BindProperty(FBindString Signature, size_t Offset);
 	void BindProperty(FBindString Signature, size_t Offset, const FAngelscriptType::FBindParams& BindParams);
 

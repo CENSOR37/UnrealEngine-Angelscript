@@ -282,12 +282,12 @@ static void ScriptObject_Construct_Generic(asIScriptGeneric *gen)
 
 #endif
 
-void Caller_ScriptObject_Construct(asFUNCTION_t FunctionPtr, void** Arguments, void* ReturnValue)
+void Caller_ScriptObject_Construct(asFUNCTION_t, void** Arguments, void* ReturnValue)
 {
 	//ScriptObject_Construct(Arguments[0]);
 }
 
-void Caller_ScriptObject_Assignment(asFUNCTION_t FunctionPtr, void** Arguments, void* ReturnValue)
+void Caller_ScriptObject_Assignment(asFUNCTION_t Function, void** Arguments, void* ReturnValue)
 {
 }
 
@@ -715,7 +715,8 @@ asIScriptObject &asIScriptObject::operator=(const asIScriptObject &other)
 {
 	auto* objType = (asCObjectType*)GetObjectType();
 	auto* otherObjType = (asCObjectType*)other.GetObjectType();
-	return ((asCScriptObject*)this)->PerformCopy((asCScriptObject*)&other, objType, otherObjType);
+	check(objType == otherObjType);
+	return ((asCScriptObject*)this)->PerformCopy((asCScriptObject*)&other, objType);
 }
 
 void asCScriptObject::CopyStruct(asCScriptObject* SourceObject, asCObjectType* ObjectType)
@@ -756,50 +757,48 @@ void asCScriptObject::CopyStruct(asCScriptObject* SourceObject, asCObjectType* O
 	}
 }
 
-asCScriptObject& asCScriptObject::PerformCopy(asCScriptObject* OtherObject, asCObjectType* objType, asCObjectType* otherObjType)
+asCScriptObject& asCScriptObject::PerformCopy(asCScriptObject* OtherObject, asCObjectType* objType)
 {
 	asCScriptObject& other = *OtherObject;
 	if( &other != this )
 	{
-		if( !otherObjType->DerivesFrom(objType) )
-		{
-			// We cannot allow a value assignment from a type that isn't the same or 
-			// derives from this type as the member properties may not have the same layout
-			asIScriptContext *ctx = asGetActiveContext();
-			ctx->SetException(TXT_MISMATCH_IN_VALUE_ASSIGN);
-			return *this;
-		}
-
 		// If the script class implements the opAssign method, it should be called
 		asCScriptEngine *engine = objType->engine;
 		asCScriptFunction *func = engine->scriptFunctions[objType->beh.copy];
 		if( func->funcType == asFUNC_SYSTEM )
 		{
-			// Copy all properties
-			for( asUINT n = 0; n < objType->properties.GetLength(); n++ )
+			if( objType->flags & asOBJ_POD )
 			{
-				asCObjectProperty *prop = objType->properties[n];
-				if (prop->byteOffset < objType->basePropertyOffset)
-					continue;
-				if( prop->type.IsObject() )
+				memcpy(this, OtherObject, objType->size);
+			}
+			else
+			{
+				// Copy all properties
+				for( asUINT n = 0; n < objType->properties.GetLength(); n++ )
 				{
-					void **dst = (void**)(((char*)this) + prop->byteOffset);
-					void **src = (void**)(((char*)&other) + prop->byteOffset);
-					if( !prop->type.IsObjectHandle() )
+					asCObjectProperty *prop = objType->properties[n];
+					if (prop->byteOffset < objType->basePropertyOffset)
+						continue;
+					if( prop->type.IsObject() )
 					{
-						if( prop->type.IsReference() || (prop->type.GetTypeInfo()->flags & asOBJ_REF) )
-							CopyObject(*src, *dst, CastToObjectType(prop->type.GetTypeInfo()), engine);
+						void **dst = (void**)(((char*)this) + prop->byteOffset);
+						void **src = (void**)(((char*)&other) + prop->byteOffset);
+						if( !prop->type.IsObjectHandle() )
+						{
+							if( prop->type.IsReference() || (prop->type.GetTypeInfo()->flags & asOBJ_REF) )
+								CopyObject(*src, *dst, CastToObjectType(prop->type.GetTypeInfo()), engine);
+							else
+								CopyObject(src, dst, CastToObjectType(prop->type.GetTypeInfo()), engine);
+						}
 						else
-							CopyObject(src, dst, CastToObjectType(prop->type.GetTypeInfo()), engine);
+							CopyHandle((asPWORD*)src, (asPWORD*)dst, CastToObjectType(prop->type.GetTypeInfo()), engine);
 					}
 					else
-						CopyHandle((asPWORD*)src, (asPWORD*)dst, CastToObjectType(prop->type.GetTypeInfo()), engine);
-				}
-				else
-				{
-					void *dst = ((char*)this) + prop->byteOffset;
-					void *src = ((char*)&other) + prop->byteOffset;
-					memcpy(dst, src, prop->type.GetSizeInMemoryBytes());
+					{
+						void *dst = ((char*)this) + prop->byteOffset;
+						void *src = ((char*)&other) + prop->byteOffset;
+						memcpy(dst, src, prop->type.GetSizeInMemoryBytes());
+					}
 				}
 			}
 		}
@@ -960,7 +959,7 @@ void asIScriptObject::CopyObject(void *src, void *dst, asCObjectType *in_objType
 	{
 		asCScriptFunction *func = engine->scriptFunctions[in_objType->beh.copy];
 		if(in_objType->flags & asOBJ_SCRIPT_OBJECT)
-			reinterpret_cast<asCScriptObject*>(dst)->PerformCopy(reinterpret_cast<asCScriptObject*>(src), in_objType, in_objType);
+			reinterpret_cast<asCScriptObject*>(dst)->PerformCopy(reinterpret_cast<asCScriptObject*>(src), in_objType);
 		else //if( func->funcType == asFUNC_SYSTEM )
 			engine->CallObjectMethod(dst, src, funcIndex);
 	}

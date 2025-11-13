@@ -145,6 +145,20 @@ struct FScriptSystemCall
 		}
 	}
 
+	bool IsGenericCallingConvention()
+	{
+		switch (SysFunc->callConv)
+		{
+		case ICC_GENERIC_FUNC:
+		case ICC_GENERIC_FUNC_RETURNINMEM:
+		case ICC_GENERIC_METHOD:
+		case ICC_GENERIC_METHOD_RETURNINMEM:
+			return true;
+		default:
+			return false;
+		}
+	}
+
 	bool SupportsCallingConventionForGeneric()
 	{
 		switch (SysFunc->callConv)
@@ -980,7 +994,10 @@ struct FScriptSystemCall
 		if (ScriptFunction->DoesReturnOnStack())
 			BaseOffset += 2;
 
-		Context.Line("SCRIPT_CALL_NATIVE(ScriptFunc, {0});", Context.LocalStackOffset * 4);
+		if (IsGenericCallingConvention())
+			Context.Line("SCRIPT_CALL_GENERIC(ScriptFunc, {0});", Context.LocalStackOffset * 4);
+		else
+			Context.Line("SCRIPT_CALL_NATIVE(ScriptFunc, {0});", Context.LocalStackOffset * 4);
 
 		Context.Line("if (Execution.bExceptionThrown)");
 		Context.Line("{");
@@ -2024,7 +2041,7 @@ void FAssignCall::CallAssign(FStaticJITContext& Context, const FString& AddressE
 			Context.Line("  auto* objType = (asCObjectType*){0};", Context.ReferenceTypeInfo(ObjectType));
 			Context.Line("  auto* d = (asCScriptObject*){0};", AddressExpression);
 			Context.Line("  auto* s = (asCScriptObject*){0};", SourceExpression);
-			Context.Line("  d->PerformCopy(s, objType, objType);");
+			Context.Line("  d->PerformCopy(s, objType);");
 			Context.Line("}");
 			return;
 		}

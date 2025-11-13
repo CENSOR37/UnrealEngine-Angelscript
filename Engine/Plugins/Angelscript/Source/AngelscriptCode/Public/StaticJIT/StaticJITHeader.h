@@ -85,6 +85,7 @@ struct ANGELSCRIPTCODE_API FStaticJITFunction
 
 	FORCENOINLINE static void ScriptFinishConstruct(FScriptExecution& Execution, asIScriptObject* Object, asITypeInfo* TypeInfo);
 	FORCENOINLINE static void ScriptCallNative(FScriptExecution& Execution, asCScriptFunction* Function, asBYTE* l_sp, asQWORD* valueRegister, void** objectRegister);
+	FORCENOINLINE static void ScriptCallGeneric(FScriptExecution& Execution, asCScriptFunction* Function, asBYTE* l_sp, asQWORD* valueRegister, void** objectRegister);
 	FORCENOINLINE static void SetException(FScriptExecution& Execution, EJITException Exception);
 	FORCENOINLINE static void SetNullPointerException(FScriptExecution& Execution);
 	FORCENOINLINE static void SetDivByZeroException(FScriptExecution& Execution);
@@ -352,6 +353,9 @@ extern FAngelscriptManager* GAngelscriptManager;
 
 #define SCRIPT_CALL_NATIVE(Function, StackPosition) \
 	FStaticJITFunction::ScriptCallNative(Execution, Function, &l_stack[StackPosition], &l_valueRegister, &l_objectRegister);
+
+#define SCRIPT_CALL_GENERIC(Function, StackPosition) \
+	FStaticJITFunction::ScriptCallGeneric(Execution, Function, &l_stack[StackPosition], &l_valueRegister, &l_objectRegister);
 
 #define SCRIPT_FINISH_CONSTRUCT(Object, TypeInfo) \
 	FStaticJITFunction::ScriptFinishConstruct(Execution, Object, TypeInfo);

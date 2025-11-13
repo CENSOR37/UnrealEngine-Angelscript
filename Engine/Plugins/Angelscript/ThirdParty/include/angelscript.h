@@ -664,7 +664,6 @@ asUINT asGetTypeTraits()
 #endif // c++11
 
 // Interface declarations
-
 struct asFunctionCaller
 {
 	using FunctionCallerPtr = void(*)(asFUNCTION_t Method, void** Parameters, void* ReturnValue);
@@ -677,14 +676,13 @@ struct asFunctionCaller
 	};
 	int type;
 
-	asFunctionCaller() : FunctionCaller(nullptr), type(0) {}
-	asFunctionCaller(nullptr_t) : FunctionCaller(nullptr), type(0) {}
-	asFunctionCaller(FunctionCallerPtr InFunctionCaller) : FunctionCaller(InFunctionCaller), type(1) {}
-	asFunctionCaller(MethodCallerPtr InMethodCaller) : MethodCaller(InMethodCaller), type(2) {}
+	constexpr asFunctionCaller() : FunctionCaller(nullptr), type(0) {}
+	constexpr asFunctionCaller(nullptr_t) : FunctionCaller(nullptr), type(0) {}
+	constexpr asFunctionCaller(FunctionCallerPtr InFunctionCaller) : FunctionCaller(InFunctionCaller), type(1) {}
+	constexpr asFunctionCaller(MethodCallerPtr InMethodCaller) : MethodCaller(InMethodCaller), type(2) {}
 
-	bool IsBound() const { return MethodCaller != nullptr; }
+	constexpr bool IsBound() const { return MethodCaller != nullptr; }
 };
-
 
 class asIScriptEngine
 {

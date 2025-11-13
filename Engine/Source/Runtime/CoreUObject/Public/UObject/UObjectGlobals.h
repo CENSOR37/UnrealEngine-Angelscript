@@ -4298,6 +4298,20 @@ enum class EDataValidationResult : uint8
  */
 COREUOBJECT_API EDataValidationResult CombineDataValidationResults(EDataValidationResult Result1, EDataValidationResult Result2);
 
+// AS FIX(LV): Expose type-erased method pointers to native C++ methods
+namespace ASAutoCaller
+{
+	using TFunctionPtr = void(*)();
+	using FunctionCallerPtr = void(*)(TFunctionPtr FunctionPtr, void** Parameters, void* ReturnValue);
+
+	struct FReflectedFunctionPointers
+	{
+		void* FunctionPointerOrRetriever;
+		FunctionCallerPtr CallerPtr;
+	};
+}
+// END AS FIX
+
 // Types used by both constinit and non-constinit UHT codegen
 namespace UE::CodeGen
 {
@@ -4305,6 +4319,10 @@ namespace UE::CodeGen
 	{
 		const UTF8CHAR* NameUTF8;
 		void (*Pointer)(UObject* Context, FFrame& TheStack, RESULT_DECL);
+
+// AS FIX(LV): Expose type-erased method pointers to native C++ methods
+		ASAutoCaller::FReflectedFunctionPointers ASFunctionPointers;
+// END AS FIX
 	};
 }
 

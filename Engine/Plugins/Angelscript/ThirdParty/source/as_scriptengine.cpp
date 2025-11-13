@@ -5250,7 +5250,7 @@ int asCScriptEngine::AssignScriptObject(void *dstObj, void *srcObj, const asITyp
 		asCScriptFunction *func = scriptFunctions[objType->beh.copy];
 		if (objType->flags & asOBJ_SCRIPT_OBJECT)
 		{
-			reinterpret_cast<asCScriptObject*>(dstObj)->PerformCopy(reinterpret_cast<asCScriptObject*>(srcObj), (asCObjectType*)type, (asCObjectType*)type);
+			reinterpret_cast<asCScriptObject*>(dstObj)->PerformCopy(reinterpret_cast<asCScriptObject*>(srcObj), (asCObjectType*)type);
 		}
 		else
 		{

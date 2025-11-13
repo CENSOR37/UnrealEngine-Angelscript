@@ -51,7 +51,7 @@ class ANGELSCRIPTCODE_API asCScriptObject : public asIScriptObject
 public:
 	asCScriptObject(class asCObjectType *objType, bool doInitialize = true);
 
-	asCScriptObject& PerformCopy(asCScriptObject* OtherObject, asCObjectType* objType, asCObjectType* otherObjType);
+	asCScriptObject& PerformCopy(asCScriptObject* OtherObject, asCObjectType* objType);
 	void CopyStruct(asCScriptObject* SourceObject, asCObjectType* ObjectType);
 };
 

@@ -2535,6 +2535,159 @@ namespace EpicGames.UHT.Exporters.CodeGen
 
 #pragma warning disable CA1505 //  'AppendNativeGeneratedInitCode' has a maintainability index of '5'. Rewrite or refactor the code to increase its maintainability index (MI) above '9'. 
 
+// AS FIX (LV): Angelscript support
+		private static string GetOriginalCppDeclaration(UhtProperty? Property)
+		{
+			if (Property == null)
+				return "";
+			if (Property.IsStaticArray)
+				return "";
+			if (Property is UhtInterfaceProperty)
+				return "";
+
+			bool bIsRef = Property.AngelscriptPropertyFlags.HasFlag(EAngelscriptPropertyFlags.CppRef);
+			bool bIsConst = Property.AngelscriptPropertyFlags.HasFlag(EAngelscriptPropertyFlags.CppConst);
+
+			StringBuilder builder = new();
+			if (bIsConst)
+				builder.Append("const ");
+
+			if (Property is UhtDelegateProperty delegateProp
+			    && delegateProp.Function.Outer != null
+			    && delegateProp.Function.Outer is UhtClass)
+			{
+				builder.Append(delegateProp.Function.Outer.SourceName);
+				builder.Append("::");
+			}
+
+			if (Property is UhtMulticastDelegateProperty multicastProp
+			    && multicastProp.Function.Outer != null
+			    && multicastProp.Function.Outer is UhtClass)
+			{
+				builder.Append(multicastProp.Function.Outer.SourceName);
+				builder.Append("::");
+			}
+
+			if (Property is UhtByteProperty ByteProp && ByteProp.Enum != null && ByteProp.AngelscriptPropertyFlags.HasFlag(EAngelscriptPropertyFlags.CppEnumAsByte))
+			{
+				builder.Append("TEnumAsByte<");
+				builder.Append(ByteProp.Enum.CppType);
+				builder.Append(">");
+			}
+			else
+			{
+				Property.AppendText(builder, UhtPropertyTextType.GenericFunctionArgOrRetVal);
+			}
+
+			bool bPtrConst = Property.MetaData.ContainsKey("PointerConst");
+			if (bPtrConst)
+				builder.Append(" const");
+			if (bIsRef)
+				builder.Append("&");
+
+			return builder.ToString();
+		}
+
+		private static string GetASFunctionPointers(UhtClass classObj, UhtFunction function)
+		{
+			bool bBindMethodPtr = true;
+			string GenericPtrStr = "";
+			string ReturnStr = "";
+			string ParamStr = "";
+
+			// Custom thunks not supported for export
+			if (function.FunctionExportFlags.HasFlag(UhtFunctionExportFlags.CustomThunk))
+				bBindMethodPtr = false;
+			if (classObj.NativeInterface != null)
+				bBindMethodPtr = false;
+
+			if (bBindMethodPtr)
+			{
+				if (function.HasReturnProperty)
+				{
+					ReturnStr = GetOriginalCppDeclaration(function.ReturnProperty);
+					if (ReturnStr.Length == 0)
+						bBindMethodPtr = false;
+				}
+				else
+				{
+					ReturnStr = "void";
+				}
+			}
+
+			int ParmCount = 0;
+			if (bBindMethodPtr)
+			{
+				ParamStr = "(";
+
+				foreach (UhtType Child in function.Children)
+				{
+					if (Child is UhtProperty Property)
+					{
+						if (!Property.PropertyFlags.HasFlag(EPropertyFlags.Parm))
+							continue;
+						if (Property.PropertyFlags.HasFlag(EPropertyFlags.ReturnParm))
+							continue;
+
+						if (ParmCount != 0)
+							ParamStr += ", ";
+						ParmCount += 1;
+
+						string ParamType = GetOriginalCppDeclaration(Property);
+						if (ParamType.Length == 0)
+							bBindMethodPtr = false;
+						else
+							ParamStr += ParamType;
+					}
+				}
+
+				ParamStr += ")";
+				if (function.FunctionExportFlags.HasFlag(UhtFunctionExportFlags.DeclaredConst))
+					ParamStr += "const";
+			}
+
+			if (bBindMethodPtr)
+			{
+				string FunctionImpl = function.CppImplName;
+				if (function.FunctionFlags.HasFlag(EFunctionFlags.Event))
+					FunctionImpl = function.SourceName;
+
+				if (function.FunctionFlags.HasFlag(EFunctionFlags.Static))
+				{
+					// Static methods should be exposed as function pointers directly
+					GenericPtrStr += "ERASE_FUNCTION_PTR(&";
+					GenericPtrStr += classObj.SourceName;
+					GenericPtrStr += "::";
+					GenericPtrStr += FunctionImpl;
+					GenericPtrStr += ",";
+					GenericPtrStr += ParamStr;
+					GenericPtrStr += ",ERASE_ARGUMENT_PACK(";
+					GenericPtrStr += ReturnStr;
+					GenericPtrStr += "))";
+				}
+				else
+				{
+					// Instance methods should be exposed through method type erasure
+					GenericPtrStr += "ERASE_METHOD_PTR(";
+					GenericPtrStr += classObj.SourceName;
+					GenericPtrStr += ",";
+					GenericPtrStr += FunctionImpl;
+					GenericPtrStr += ",";
+					GenericPtrStr += ParamStr;
+					GenericPtrStr += ",ERASE_ARGUMENT_PACK(";
+					GenericPtrStr += ReturnStr;
+					GenericPtrStr += "))";
+				}
+			}
+			else
+			{
+				GenericPtrStr = "ERASE_NO_FUNCTION()";
+			}
+
+			return GenericPtrStr;
+		}
+// END AS FIX
+
 		private StringBuilder AppendNativeGeneratedInitCode(StringBuilder builder, UhtClass classObj, UhtUsedDefineScopes<UhtFunction> functions)
 		{
 			const string MetaDataParamsName = "Class_MetaDataParams";
@@ -2632,7 +2785,10 @@ namespace EpicGames.UHT.Exporters.CodeGen
 								.AppendUTF8LiteralString(function.EngineName)
 								.Append("), .Pointer = &")
 								.AppendClassSourceNameOrInterfaceName(classObj)
-								.Append($"::exec{function.EngineName} }},\r\n");
+// AS FIX(LV): Expose type-erased method pointers to native C++ methods
+								.Append($"::exec{function.EngineName}")
+								.Append($", .ASFunctionPointers = {GetASFunctionPointers(classObj, function)} }},\r\n");
+// END AS FIX
 						}
 
 						if (hasVerseCallableFunctions)

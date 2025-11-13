@@ -165,136 +165,129 @@ void FStaticJITFunction::ScriptCallNative(FScriptExecution& Execution, asCScript
 	asCScriptFunction* descr = Function;
 	asSSystemFunctionInterface *sysFunc = descr->sysFuncIntf;
 
-	int callConv = sysFunc->callConv;
-	if (callConv == ICC_GENERIC_FUNC || callConv == ICC_GENERIC_METHOD)
+	check(sysFunc->caller.IsBound());
+
+	asDWORD* StackArgs = (asDWORD*)l_sp;
+
+	void* FunctionArgs[32];
+	void* ReturnAddress;
+	unsigned int ArgIndex = 0;
+
+	// Verify the object pointer if it is a class method
+	void *currentObject = 0;
+	if( sysFunc->callConv >= ICC_THISCALL )
 	{
-		void (*func)(asIScriptGeneric*) = (void (*)(asIScriptGeneric*))sysFunc->func;
-		asDWORD *args = (asDWORD*)l_sp;
+		// The object pointer should be popped from the context stack
+		FunctionArgs[ArgIndex] = *(void**)&StackArgs[0];
 
-		// Verify the object pointer if it is a class method
-		void *currentObject = 0;
-		check( sysFunc->callConv == ICC_GENERIC_FUNC || sysFunc->callConv == ICC_GENERIC_METHOD );
-		if( sysFunc->callConv == ICC_GENERIC_METHOD )
-		{
-			// The object pointer should be popped from the context stack
-			// Check for null pointer
-			currentObject = (void*)*(asPWORD*)(args);
-			if( currentObject == 0 )
-			{
-				FStaticJITFunction::SetException(Execution, EJITException::NullPointer);
-				return;
-			}
-
-			check( sysFunc->baseOffset == 0 );
-		}
-
-		asCGeneric gen(SCRIPT_ENGINE, descr, currentObject, args);
-
-		auto* tld = Execution.tld;
-		auto* prevActiveFunction = tld->activeFunction;
-		tld->activeFunction = descr;
-
-		func(&gen);
-
-		tld->activeFunction = prevActiveFunction;
-
-		*valueRegister = gen.returnVal;
-		*objectRegister = (void*)gen.objectRegister;
-
-		return;
+		// Skip object pointer
+		ArgIndex++;
 	}
 
-	if (sysFunc->caller.IsBound())
-	{ 
-		asDWORD* StackArgs = (asDWORD*)l_sp;
-
-		void* FunctionArgs[32];
-		void* ReturnAddress;
-		unsigned int ArgIndex = 0;
-
-		// Verify the object pointer if it is a class method
-		void *currentObject = 0;
-		if( sysFunc->callConv >= ICC_THISCALL )
+	// Some system functions want to know the script function that is being called
+	if (sysFunc->passFirstParamMetaData != asEFirstParamMetaData::None)
+	{
+		if (sysFunc->passFirstParamMetaData == asEFirstParamMetaData::ScriptFunction)
 		{
-			// The object pointer should be popped from the context stack
-			FunctionArgs[ArgIndex] = *(void**)&StackArgs[0];
-
-			// Skip object pointer
+			FunctionArgs[ArgIndex] = descr;
 			ArgIndex++;
-		}
-
-		// Some system functions want to know the script function that is being called
-		if (sysFunc->passFirstParamMetaData != asEFirstParamMetaData::None)
-		{
-			if (sysFunc->passFirstParamMetaData == asEFirstParamMetaData::ScriptFunction)
-			{
-				FunctionArgs[ArgIndex] = descr;
-				ArgIndex++;
-			}
-			else
-			{
-				FunctionArgs[ArgIndex] = descr->objectType;
-				ArgIndex++;
-			}
-		}
-
-		if( descr->DoesReturnOnStack() )
-		{
-			// Skip the address where the return value will be stored
-			if (sysFunc->callConv >= ICC_THISCALL)
-				ReturnAddress = *(void**)(StackArgs + AS_PTR_SIZE);
-			else
-				ReturnAddress = *(void**)StackArgs;
-
-			// TODO: Do we need to destroy the object here in case of exception?
-		}
-		else if (descr->returnType.IsObjectHandle() && !descr->returnType.IsReference())
-		{
-			ReturnAddress = objectRegister;
 		}
 		else
 		{
-			ReturnAddress = valueRegister;
+			FunctionArgs[ArgIndex] = descr->objectType;
+			ArgIndex++;
 		}
-
-		for (int i = 0, paramCount = descr->parameterOffsets.GetLength(); i < paramCount; ++i)
-		{
-			auto& paramType = descr->parameterTypes[i];
-			auto paramOffset = descr->parameterOffsets[i];
-
-			if (paramType.GetTokenType() == ttQuestion)
-			{
-				FunctionArgs[ArgIndex] = *(void**)&StackArgs[paramOffset];
-				++ArgIndex;
-				FunctionArgs[ArgIndex] = &StackArgs[paramOffset+2];
-			}
-			else if (paramType.IsObject() || paramType.IsReference())
-			{
-				FunctionArgs[ArgIndex] = *(void**)&StackArgs[paramOffset];
-			}
-			else
-			{
-				FunctionArgs[ArgIndex] = &StackArgs[paramOffset];
-			}
-
-			++ArgIndex;
-		}
-
-		auto* tld = Execution.tld;
-		auto* prevActiveFunction = tld->activeFunction;
-		tld->activeFunction = descr;
-
-		if (sysFunc->caller.type == 1)
-			sysFunc->caller.FunctionCaller(sysFunc->func, &FunctionArgs[0], ReturnAddress);
-		else //if (sysFunc->caller.type == 2)
-			sysFunc->caller.MethodCaller(sysFunc->method, &FunctionArgs[0], ReturnAddress);
-
-		tld->activeFunction = prevActiveFunction;
-
-		return;
 	}
 
-	checkf(false,
-		TEXT("Function %s had no way to call it. Needs to be either generic or have a Caller."),
-		ANSI_TO_TCHAR(Function->GetName()));
+	if( descr->DoesReturnOnStack() )
+	{
+		// Skip the address where the return value will be stored
+		if (sysFunc->callConv >= ICC_THISCALL)
+			ReturnAddress = *(void**)(StackArgs + AS_PTR_SIZE);
+		else
+			ReturnAddress = *(void**)StackArgs;
+
+		// TODO: Do we need to destroy the object here in case of exception?
+	}
+	else if (descr->returnType.IsObjectHandle() && !descr->returnType.IsReference())
+	{
+		ReturnAddress = objectRegister;
+	}
+	else
+	{
+		ReturnAddress = valueRegister;
+	}
+
+	for (int i = 0, paramCount = descr->parameterOffsets.GetLength(); i < paramCount; ++i)
+	{
+		auto& paramType = descr->parameterTypes[i];
+		auto paramOffset = descr->parameterOffsets[i];
+
+		if (paramType.GetTokenType() == ttQuestion)
+		{
+			FunctionArgs[ArgIndex] = *(void**)&StackArgs[paramOffset];
+			++ArgIndex;
+			FunctionArgs[ArgIndex] = &StackArgs[paramOffset+2];
+		}
+		else if (paramType.IsObject() || paramType.IsReference())
+		{
+			FunctionArgs[ArgIndex] = *(void**)&StackArgs[paramOffset];
+		}
+		else
+		{
+			FunctionArgs[ArgIndex] = &StackArgs[paramOffset];
+		}
+
+		++ArgIndex;
+	}
+
+	auto* tld = Execution.tld;
+	auto* prevActiveFunction = tld->activeFunction;
+	tld->activeFunction = descr;
+
+	if (sysFunc->caller.type == 1)
+		sysFunc->caller.FunctionCaller(sysFunc->func, &FunctionArgs[0], ReturnAddress);
+	else //if (sysFunc->caller.type == 2)
+		sysFunc->caller.MethodCaller(sysFunc->method, &FunctionArgs[0], ReturnAddress);
+
+	tld->activeFunction = prevActiveFunction;
+}
+
+void FStaticJITFunction::ScriptCallGeneric(FScriptExecution& Execution, asCScriptFunction* Function, asBYTE* l_sp, asQWORD* valueRegister, void** objectRegister)
+{
+	asCScriptFunction* descr = Function;
+	asSSystemFunctionInterface *sysFunc = descr->sysFuncIntf;
+
+	void (*func)(asIScriptGeneric*) = (void (*)(asIScriptGeneric*))sysFunc->func;
+	asDWORD *args = (asDWORD*)l_sp;
+
+	// Verify the object pointer if it is a class method
+	void *currentObject = 0;
+	check( sysFunc->callConv == ICC_GENERIC_FUNC || sysFunc->callConv == ICC_GENERIC_METHOD );
+	if( sysFunc->callConv == ICC_GENERIC_METHOD )
+	{
+		// The object pointer should be popped from the context stack
+		// Check for null pointer
+		currentObject = (void*)*(asPWORD*)(args);
+		if( currentObject == 0 )
+		{
+			FStaticJITFunction::SetException(Execution, EJITException::NullPointer);
+			return;
+		}
+
+		check( sysFunc->baseOffset == 0 );
+	}
+
+	asCGeneric gen(SCRIPT_ENGINE, descr, currentObject, args);
+
+	auto* tld = Execution.tld;
+	auto* prevActiveFunction = tld->activeFunction;
+	tld->activeFunction = descr;
+
+	func(&gen);
+
+	tld->activeFunction = prevActiveFunction;
+
+	*valueRegister = gen.returnVal;
+	*objectRegister = (void*)gen.objectRegister;
 }
