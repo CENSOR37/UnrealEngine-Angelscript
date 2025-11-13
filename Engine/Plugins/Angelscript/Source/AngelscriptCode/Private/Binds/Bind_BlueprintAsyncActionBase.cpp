@@ -8,7 +8,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_BlueprintAsyncActionBase(FAnge
     static const FName NAME_Function_BlueprintInternalUseOnly("BlueprintInternalUseOnly");
 
     // Specifically allow "Activate" function to be called
-    if (const UClass* Class = UClass::TryFindTypeSlow<UClass>("/Script/Engine.BlueprintAsyncActionBase"))
+    if (const UClass* Class = UClass::TryFindTypeSlow<UClass>(FStringView(TEXT("/Script/Engine.BlueprintAsyncActionBase"))))
     {
         if (UFunction* Function = Class->FindFunctionByName("Activate"); Function && Function->HasMetaData(NAME_Function_BlueprintInternalUseOnly))
         {
