@@ -1091,7 +1091,6 @@ int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_scrip
 			|| in_outFunc->traits.GetTrait(asTRAIT_DEFAULTS_ONLY)
 	;
 
-
 	int stackPos = SetupParametersAndReturnVariable(in_parameterNames, in_func);
 
 	// Constructors and init defaults should make hard dependencies, so the value gets updated if the source functions change
@@ -3012,15 +3011,21 @@ asUINT asCCompiler::MatchFunctions(asCArray<int> &funcs, asCArray<asCExprContext
 						asCArray<asSOverloadCandidate> tempFuncs;
 						MatchArgument(origFuncs, tempFuncs, args[n], n, allowObjectConstruct);
 						 
-						if (tempFuncs.GetLength() == 0 && n < func->parameterTypes.GetLength())
+						if (tempFuncs.GetLength() == 0)
 						{
-							asCString msg;
-							msg.Format("Parameter '%s' expected %s, but got %s",
-								func->parameterNames[n].AddressOf(),
-								func->parameterTypes[n].Format(func->nameSpace, false, true).AddressOf(),
-								args[n]->type.dataType.Format(func->nameSpace, false, true).AddressOf()
-							);
-							builder->WriteInfo(script->name.AddressOf(), msg, r, c, false);
+							asUINT paramInFunc = n;
+							if (func->hiddenArgumentIndex != -1 && paramInFunc >= (asUINT)func->hiddenArgumentIndex)
+								paramInFunc += 1;
+							if (paramInFunc < func->parameterTypes.GetLength())
+							{
+								asCString msg;
+								msg.Format("Parameter '%s' expected %s, but got %s",
+									func->parameterNames[paramInFunc].AddressOf(),
+									func->parameterTypes[paramInFunc].Format(func->nameSpace, false, true).AddressOf(),
+									args[n]->type.dataType.Format(func->nameSpace, false, true).AddressOf()
+								);
+								builder->WriteInfo(script->name.AddressOf(), msg, r, c, false);
+							}
 						}
 					}
 
