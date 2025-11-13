@@ -6,6 +6,7 @@
 typedef TArray<FName> FAngelscriptDebugBreakOptions;
 typedef TMap<FName, FString> FAngelscriptDebugBreakFilters;
 DECLARE_DELEGATE_RetVal(class ULevel*, FAngelscriptGetDynamicSpawnLevel);
+DECLARE_DELEGATE_RetVal_TwoParams(bool, FAngelscriptVerifySpawnActor, struct FActorSpawnParameters&, bool);
 DECLARE_DELEGATE_RetVal_TwoParams(bool, FAngelscriptDebugCheckBreakOptions, const FAngelscriptDebugBreakOptions&, UObject*);
 DECLARE_DELEGATE_OneParam(FAngelscriptGetDebugBreakFilters, FAngelscriptDebugBreakFilters&);
 DECLARE_DELEGATE_TwoParams(FAngelscriptDebugObjectSuffix, UObject*, FString&);
@@ -28,6 +29,7 @@ public:
 
 	static TFunction<bool(class asCScriptFunction*)> ShouldFunctionEmitReturnInfo;
 	static FAngelscriptGetDynamicSpawnLevel& GetDynamicSpawnLevel();
+	static FAngelscriptVerifySpawnActor& GetVerifySpawnActor();
 	static FAngelscriptDebugCheckBreakOptions& GetDebugCheckBreakOptions();
 	static FAngelscriptGetDebugBreakFilters& GetDebugBreakFilters();
 	static FAngelscriptDebugObjectSuffix& GetDebugObjectSuffix();

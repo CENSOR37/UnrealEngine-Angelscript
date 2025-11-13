@@ -19,6 +19,12 @@ FAngelscriptGetDynamicSpawnLevel& FAngelscriptCodeModule::GetDynamicSpawnLevel()
 	return Delegate;
 }
 
+FAngelscriptVerifySpawnActor& FAngelscriptCodeModule::GetVerifySpawnActor()
+{
+	static FAngelscriptVerifySpawnActor Delegate;
+	return Delegate;
+}
+
 FAngelscriptDebugCheckBreakOptions& FAngelscriptCodeModule::GetDebugCheckBreakOptions()
 {
 	static FAngelscriptDebugCheckBreakOptions Delegate;

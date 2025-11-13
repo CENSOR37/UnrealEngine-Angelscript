@@ -250,6 +250,12 @@ AActor* FAngelscriptActorBinds::SpawnActorFromMeta(class asCScriptFunction* Meta
 	else if (auto* Actor = Cast<AActor>(WorldContext))
 		Params.OverrideLevel = Actor->GetLevel();
 
+	if (FAngelscriptCodeModule::GetVerifySpawnActor().IsBound())
+	{
+		if (!FAngelscriptCodeModule::GetVerifySpawnActor().Execute(Params, false))
+			return nullptr;
+	}
+
 	return World->SpawnActor(ActorClass, &Location, &Rotation, Params);
 }
 
@@ -283,6 +289,12 @@ AActor* FAngelscriptActorBinds::SpawnActor(const TSubclassOf<AActor>& Class, con
 	else if (auto* Actor = Cast<AActor>(WorldContext))
 		Params.OverrideLevel = Actor->GetLevel();
 
+	if (FAngelscriptCodeModule::GetVerifySpawnActor().IsBound())
+	{
+		if (!FAngelscriptCodeModule::GetVerifySpawnActor().Execute(Params, false))
+			return nullptr;
+	}
+
 	return World->SpawnActor(Class, &Location, &Rotation, Params);
 }
 
@@ -306,6 +318,12 @@ AActor* FAngelscriptActorBinds::SpawnPersistentActor(const TSubclassOf<AActor>& 
 	Params.Name = Name;
 	Params.NameMode = FActorSpawnParameters::ESpawnActorNameMode::Requested;
 	Params.bDeferConstruction = bDeferredSpawn;
+
+	if (FAngelscriptCodeModule::GetVerifySpawnActor().IsBound())
+	{
+		if (!FAngelscriptCodeModule::GetVerifySpawnActor().Execute(Params, true))
+			return nullptr;
+	}
 
 	return World->SpawnActor(Class, &Location, &Rotation, Params);
 }
