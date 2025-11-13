@@ -1290,7 +1290,7 @@ void DeclareSparseDelegateOperations(USparseDelegateFunction* Function)
 	FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 	FAngelscriptBinds::SetPreviousBindUnsafeDuringConstruction(true);
 
-	Delegate_.Method("void AddUFunction(UObject Object, const FName& FunctionName)", AddSparseDelegateUFunction, Ops);
+	Delegate_.Method("void AddUFunction(UObject Object, const FName& FunctionName)", FUNC_NOJIT(AddSparseDelegateUFunction), Ops);
 	FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 	FAngelscriptBinds::SetPreviousBindUnsafeDuringConstruction(true);
 

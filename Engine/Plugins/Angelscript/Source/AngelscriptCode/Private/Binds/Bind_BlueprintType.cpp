@@ -787,25 +787,21 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBi
 						if (Usage.IsObjectPointer() || Usage.IsUnresolvedObjectPointer())
 						{
 							Binds.GenericMethod(GetterDecl, &FAngelscriptBindHelpers::GetValueFromPropertyGetter_Handle, (void*)Property);
-							FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 							FAngelscriptBinds::SetPreviousBindIsPropertyAccessor(true);
 						}
 						else if (Usage.IsPrimitive())
 						{
 							Binds.GenericMethod(GetterDecl, &FAngelscriptBindHelpers::GetValueFromPropertyGetter_Primitive, (void*)Property);
-							FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 							FAngelscriptBinds::SetPreviousBindIsPropertyAccessor(true);
 						}
 						else if (Property->HasAnyPropertyFlags(CPF_IsPlainOldData))
 						{
 							Binds.GenericMethod(GetterDecl, &FAngelscriptBindHelpers::GetValueFromPropertyGetter_POD, (void*)Property);
-							FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 							FAngelscriptBinds::SetPreviousBindIsPropertyAccessor(true);
 						}
 						else
 						{
 							Binds.GenericMethod(GetterDecl, &FAngelscriptBindHelpers::GetValueFromPropertyGetter_Struct, (void*)Property);
-							FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 							FAngelscriptBinds::SetPreviousBindIsPropertyAccessor(true);
 						}
 					}
@@ -1178,25 +1174,21 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 					if (Usage.IsObjectPointer() || Usage.IsUnresolvedObjectPointer())
 					{
 						Binds.GenericMethod(GetterDecl, &FAngelscriptBindHelpers::GetValueFromPropertyGetter_Handle, (void*)Property);
-						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 						FAngelscriptBinds::SetPreviousBindIsPropertyAccessor(true);
 					}
 					else if (Usage.IsPrimitive())
 					{
 						Binds.GenericMethod(GetterDecl, &FAngelscriptBindHelpers::GetValueFromPropertyGetter_Primitive, (void*)Property);
-						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 						FAngelscriptBinds::SetPreviousBindIsPropertyAccessor(true);
 					}
 					else if (Property->HasAnyPropertyFlags(CPF_IsPlainOldData))
 					{
 						Binds.GenericMethod(GetterDecl, &FAngelscriptBindHelpers::GetValueFromPropertyGetter_POD, (void*)Property);
-						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 						FAngelscriptBinds::SetPreviousBindIsPropertyAccessor(true);
 					}
 					else
 					{
 						Binds.GenericMethod(GetterDecl, &FAngelscriptBindHelpers::GetValueFromPropertyGetter_Struct, (void*)Property);
-						FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 						FAngelscriptBinds::SetPreviousBindIsPropertyAccessor(true);
 					}
 				}

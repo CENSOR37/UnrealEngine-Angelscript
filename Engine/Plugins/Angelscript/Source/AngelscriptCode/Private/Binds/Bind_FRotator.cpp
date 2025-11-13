@@ -138,7 +138,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FRotator(FAngelscriptBinds::EO
 	FRotator_.Method("float64 GetManhattanDistance(const FRotator& Rotator) const", METHOD_TRIVIAL(FRotator, GetManhattanDistance));
 
 	FRotator_.Method("void Normalize()", METHOD_TRIVIAL(FRotator, Normalize));
-	FRotator_.Method("bool ContainsNaN()", METHOD_TRIVIAL(FRotator, ContainsNaN));
+	FRotator_.Method("bool ContainsNaN() const", METHOD_TRIVIAL(FRotator, ContainsNaN));
 
 	{
 		FAngelscriptBinds::FNamespace ns("FRotator");

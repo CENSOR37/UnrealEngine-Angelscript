@@ -74,14 +74,14 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UObject_Base((int32)FAngelscri
 	UObject_.Method("bool MarkPackageDirty() const allow_discard", METHOD_TRIVIAL(UObject, MarkPackageDirty));
 	UObject_.Method("UWorld GetWorld() const", METHOD_TRIVIAL(UObject, GetWorld));
 
-	UObject_.Method("FName GetName() const", METHODPR_TRIVIAL(FName, UObject, GetFName, () const));
+	UObject_.Method("FName GetName() const", METHODPR_TRIVIAL(FName, UObjectBase, GetFName, () const));
 
 	UObject_.Method("FString GetFullName(const UObject StopOuter = nullptr) const", [](const UObject* Object, const UObject* StopOuter) -> FString
 	{
 		return Object->GetFullName(StopOuter);
 	});
 
-	UObject_.Method("FString GetPathName(const UObject StopOuter = nullptr) const", METHODPR_TRIVIAL(FString, UObject, GetPathName, (const UObject*) const));
+	UObject_.Method("FString GetPathName(const UObject StopOuter = nullptr) const", METHODPR_TRIVIAL(FString, UObjectBaseUtility, GetPathName, (const UObject*) const));
 
 	UObject_.Method("bool IsA(const UClass Class) const", [](UObject* Object, UClass* Class)
 	{
@@ -194,7 +194,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UObject_Base((int32)FAngelscri
 		}
 	}, /*bImplicitConversion = */false, /*bIsHandleType = */true);
 
-	FAngelscriptBinds::BindGlobalFunction("bool IsValid(const UObject Object)", FUNCPR_TRIVIAL(bool, ::IsValid, (UObject*)));
+	FAngelscriptBinds::BindGlobalFunction("bool IsValid(const UObject Object)", FUNCPR_TRIVIAL(bool, ::IsValid, (const UObject*)));
 	SCRIPT_BIND_DOCUMENTATION("Returns true if the object is usable: non-null and not pending kill");
 });
 
@@ -224,7 +224,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UClass_Base((int32)FAngelscrip
 		return Class->GetDefaultObject();
 	});
 
-	UClass_.Method("bool IsChildOf(UClass Other) const", METHODPR_TRIVIAL(bool, UClass, IsChildOf, (const UStruct*) const));
+	UClass_.Method("bool IsChildOf(UClass Other) const", METHODPR_TRIVIAL(bool, UStruct, IsChildOf, (const UStruct*) const));
 	SCRIPT_BIND_DOCUMENTATION("Returns true if this class either is the same class, or is a child class of the other class.")
 
 	UClass_.Method("bool IsAbstract() const", [](UClass* Class)

@@ -87,7 +87,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_JsonObjectConvert(FAngelscript
 		"int SkipFlags = 0, "
 		"int Indent = 0, "
 		"bool PrettyPrint = true)";
-	FAngelscriptBinds::BindGlobalFunction(StructToStringSignature, UStructToJsonObjectString);
+	FAngelscriptBinds::BindGlobalFunction(StructToStringSignature, FUNC_NOJIT(UStructToJsonObjectString));
 
 	const FString AppendStructToStringSignature =
 		"bool AppendUStructToJsonObjectString(const ?&in MaybeStruct, "
@@ -96,12 +96,12 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_JsonObjectConvert(FAngelscript
 		"int SkipFlags = 0, "
 		"int Indent = 0, "
 		"bool PrettyPrint = true)";
-	FAngelscriptBinds::BindGlobalFunction(AppendStructToStringSignature, AppendUStructToJsonObjectString);
+	FAngelscriptBinds::BindGlobalFunction(AppendStructToStringSignature, FUNC_NOJIT(AppendUStructToJsonObjectString));
 
 	const FString StringToStructSignature =
 		"bool JsonObjectStringToUStruct(const FString &in JsonString, "
 		"?&out MaybeStruct, "
 		"int CheckFlags = 0, "
 		"int SkipFlags = 0)";
-	FAngelscriptBinds::BindGlobalFunction(StringToStructSignature, JsonObjectStringToUStruct);
+	FAngelscriptBinds::BindGlobalFunction(StringToStructSignature, FUNC_NOJIT(JsonObjectStringToUStruct));
 });

@@ -481,12 +481,12 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UEnum((int32)FAngelscriptBinds
 	UEnum_.Method("FText GetDisplayNameTextByIndex(int32 InIndex) const", METHOD_TRIVIAL(UEnum, GetDisplayNameTextByIndex));
 	UEnum_.Method("FText GetDisplayNameTextByValue(int64 InValue) const", METHOD_TRIVIAL(UEnum, GetDisplayNameTextByValue));
 
-	UEnum_.Method("int64 GetMaxEnumValue() const", METHOD_TRIVIAL(UEnum, GetMaxEnumValue));
+	UEnum_.Method("int64 GetMaxEnumValue() const", METHODPR_TRIVIAL(int64, UEnum, GetMaxEnumValue, () const));
 	UEnum_.Method("int32 NumEnums() const", METHOD_TRIVIAL(UEnum, NumEnums));
 
 	UEnum_.Method("bool IsValidEnumValue(int64 InValue) const", METHOD_TRIVIAL(UEnum, IsValidEnumValue));
 	UEnum_.Method("bool IsValidEnumName(FName InName) const", METHOD_TRIVIAL(UEnum, IsValidEnumName));
 
-	UEnum_.Method("bool ContainsExistingMax() const", METHOD_TRIVIAL(UEnum, ContainsExistingMax));
-	UEnum_.Method("FString GenerateEnumPrefix() const", METHOD_TRIVIAL(UEnum, GenerateEnumPrefix));
+	UEnum_.Method("bool ContainsExistingMax() const", METHODPR_TRIVIAL(bool, UEnum, ContainsExistingMax, () const));
+	UEnum_.Method("FString GenerateEnumPrefix() const", METHODPR_TRIVIAL(FString, UEnum, GenerateEnumPrefix, () const));
 });

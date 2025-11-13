@@ -25,16 +25,16 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds:
 		return FKey(Name);
 	});
 
-	FKey_.Method("bool IsValid() const", &FKey::IsValid);
-	FKey_.Method("bool IsModifierKey() const", &FKey::IsModifierKey);
-	FKey_.Method("bool IsGamepadKey() const", &FKey::IsGamepadKey);
-	FKey_.Method("bool IsTouch() const", &FKey::IsTouch);
-	FKey_.Method("bool IsMouseButton() const", &FKey::IsMouseButton);
-	FKey_.Method("bool IsAxis1D() const", &FKey::IsAxis1D);
-	FKey_.Method("bool IsAxis2D() const", &FKey::IsAxis2D);
-	FKey_.Method("bool IsAxis3D() const", &FKey::IsAxis3D);
-	FKey_.Method("FText GetDisplayName(bool bLongDisplayName = true) const", &FKey::GetDisplayName);
-	FKey_.Method("FName GetKeyName() const", &FKey::GetFName);
+	FKey_.Method("bool IsValid() const", FUNC_NOJIT(FKey::IsValid));
+	FKey_.Method("bool IsModifierKey() const", FUNC_NOJIT(FKey::IsModifierKey));
+	FKey_.Method("bool IsGamepadKey() const", FUNC_NOJIT(FKey::IsGamepadKey));
+	FKey_.Method("bool IsTouch() const", FUNC_NOJIT(FKey::IsTouch));
+	FKey_.Method("bool IsMouseButton() const", FUNC_NOJIT(FKey::IsMouseButton));
+	FKey_.Method("bool IsAxis1D() const", FUNC_NOJIT(FKey::IsAxis1D));
+	FKey_.Method("bool IsAxis2D() const", FUNC_NOJIT(FKey::IsAxis2D));
+	FKey_.Method("bool IsAxis3D() const", FUNC_NOJIT(FKey::IsAxis3D));
+	FKey_.Method("FText GetDisplayName(bool bLongDisplayName = true) const", FUNC_NOJIT(FKey::GetDisplayName));
+	FKey_.Method("FName GetKeyName() const", FUNC_NOJIT(FKey::GetFName));
 
 	FKey_.Method("bool opEquals(const FKey& Other) const",
 	[](const FKey& A, const FKey& B) -> bool
@@ -59,62 +59,62 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds:
 	});
 
 	auto FKeyEvent_ = FAngelscriptBinds::ExistingClass("FKeyEvent");
-	FKeyEvent_.Method("bool IsRepeat() const", &FKeyEvent::IsRepeat);
-	FKeyEvent_.Method("bool IsShiftDown() const", &FKeyEvent::IsShiftDown);
-	FKeyEvent_.Method("bool IsLeftShiftDown() const", &FKeyEvent::IsLeftShiftDown);
-	FKeyEvent_.Method("bool IsRightShiftDown() const", &FKeyEvent::IsRightShiftDown);
-	FKeyEvent_.Method("bool IsControlDown() const", &FKeyEvent::IsControlDown);
-	FKeyEvent_.Method("bool IsLeftControlDown() const", &FKeyEvent::IsLeftControlDown);
-	FKeyEvent_.Method("bool IsRightControlDown() const", &FKeyEvent::IsRightControlDown);
-	FKeyEvent_.Method("bool IsAltDown() const", &FKeyEvent::IsAltDown);
-	FKeyEvent_.Method("bool IsLeftAltDown() const", &FKeyEvent::IsLeftAltDown);
-	FKeyEvent_.Method("bool IsRightAltDown() const", &FKeyEvent::IsRightAltDown);
-	FKeyEvent_.Method("bool IsCommandDown() const", &FKeyEvent::IsCommandDown);
-	FKeyEvent_.Method("bool IsLeftCommandDown() const", &FKeyEvent::IsLeftCommandDown);
-	FKeyEvent_.Method("bool IsRightCommandDown() const", &FKeyEvent::IsRightCommandDown);
-	FKeyEvent_.Method("bool AreCapsLocked() const", &FKeyEvent::AreCapsLocked);
-	FKeyEvent_.Method("uint32 GetUserIndex() const", &FKeyEvent::GetUserIndex);
-	FKeyEvent_.Method("FPlatformUserId GetPlatformUserid() const", &FKeyEvent::GetPlatformUserId);
-	FKeyEvent_.Method("FInputDeviceId GetInputDeviceId() const", &FKeyEvent::GetInputDeviceId);
+	FKeyEvent_.Method("bool IsRepeat() const", FUNC_NOJIT(FKeyEvent::IsRepeat));
+	FKeyEvent_.Method("bool IsShiftDown() const", FUNC_NOJIT(FKeyEvent::IsShiftDown));
+	FKeyEvent_.Method("bool IsLeftShiftDown() const", FUNC_NOJIT(FKeyEvent::IsLeftShiftDown));
+	FKeyEvent_.Method("bool IsRightShiftDown() const", FUNC_NOJIT(FKeyEvent::IsRightShiftDown));
+	FKeyEvent_.Method("bool IsControlDown() const", FUNC_NOJIT(FKeyEvent::IsControlDown));
+	FKeyEvent_.Method("bool IsLeftControlDown() const", FUNC_NOJIT(FKeyEvent::IsLeftControlDown));
+	FKeyEvent_.Method("bool IsRightControlDown() const", FUNC_NOJIT(FKeyEvent::IsRightControlDown));
+	FKeyEvent_.Method("bool IsAltDown() const", FUNC_NOJIT(FKeyEvent::IsAltDown));
+	FKeyEvent_.Method("bool IsLeftAltDown() const", FUNC_NOJIT(FKeyEvent::IsLeftAltDown));
+	FKeyEvent_.Method("bool IsRightAltDown() const", FUNC_NOJIT(FKeyEvent::IsRightAltDown));
+	FKeyEvent_.Method("bool IsCommandDown() const", FUNC_NOJIT(FKeyEvent::IsCommandDown));
+	FKeyEvent_.Method("bool IsLeftCommandDown() const", FUNC_NOJIT(FKeyEvent::IsLeftCommandDown));
+	FKeyEvent_.Method("bool IsRightCommandDown() const", FUNC_NOJIT(FKeyEvent::IsRightCommandDown));
+	FKeyEvent_.Method("bool AreCapsLocked() const", FUNC_NOJIT(FKeyEvent::AreCapsLocked));
+	FKeyEvent_.Method("uint32 GetUserIndex() const", FUNC_NOJIT(FKeyEvent::GetUserIndex));
+	FKeyEvent_.Method("FPlatformUserId GetPlatformUserid() const", FUNC_NOJIT(FKeyEvent::GetPlatformUserId));
+	FKeyEvent_.Method("FInputDeviceId GetInputDeviceId() const", FUNC_NOJIT(FKeyEvent::GetInputDeviceId));
 
-	FKeyEvent_.Method("FKey GetKey() const", &FKeyEvent::GetKey);
-	FKeyEvent_.Method("uint32 GetCharacter() const", &FKeyEvent::GetCharacter);
-	FKeyEvent_.Method("uint32 GetKeyCode() const", &FKeyEvent::GetKeyCode);
+	FKeyEvent_.Method("FKey GetKey() const", FUNC_NOJIT(FKeyEvent::GetKey));
+	FKeyEvent_.Method("uint32 GetCharacter() const", FUNC_NOJIT(FKeyEvent::GetCharacter));
+	FKeyEvent_.Method("uint32 GetKeyCode() const", FUNC_NOJIT(FKeyEvent::GetKeyCode));
 
 	auto FPointerEvent_ = FAngelscriptBinds::ExistingClass("FPointerEvent");
-	FPointerEvent_.Method("bool IsRepeat() const", &FPointerEvent::IsRepeat);
-	FPointerEvent_.Method("bool IsShiftDown() const", &FPointerEvent::IsShiftDown);
-	FPointerEvent_.Method("bool IsLeftShiftDown() const", &FPointerEvent::IsLeftShiftDown);
-	FPointerEvent_.Method("bool IsRightShiftDown() const", &FPointerEvent::IsRightShiftDown);
-	FPointerEvent_.Method("bool IsControlDown() const", &FPointerEvent::IsControlDown);
-	FPointerEvent_.Method("bool IsLeftControlDown() const", &FPointerEvent::IsLeftControlDown);
-	FPointerEvent_.Method("bool IsRightControlDown() const", &FPointerEvent::IsRightControlDown);
-	FPointerEvent_.Method("bool IsAltDown() const", &FPointerEvent::IsAltDown);
-	FPointerEvent_.Method("bool IsLeftAltDown() const", &FPointerEvent::IsLeftAltDown);
-	FPointerEvent_.Method("bool IsRightAltDown() const", &FPointerEvent::IsRightAltDown);
-	FPointerEvent_.Method("bool IsCommandDown() const", &FPointerEvent::IsCommandDown);
-	FPointerEvent_.Method("bool IsLeftCommandDown() const", &FPointerEvent::IsLeftCommandDown);
-	FPointerEvent_.Method("bool IsRightCommandDown() const", &FPointerEvent::IsRightCommandDown);
-	FPointerEvent_.Method("bool AreCapsLocked() const", &FPointerEvent::AreCapsLocked);
-	FPointerEvent_.Method("uint32 GetUserIndex() const", &FPointerEvent::GetUserIndex);
-	FPointerEvent_.Method("FPlatformUserId GetPlatformUserid() const", &FPointerEvent::GetPlatformUserId);
-	FPointerEvent_.Method("FInputDeviceId GetInputDeviceId() const", &FPointerEvent::GetInputDeviceId);
+	FPointerEvent_.Method("bool IsRepeat() const", FUNC_NOJIT(FPointerEvent::IsRepeat));
+	FPointerEvent_.Method("bool IsShiftDown() const", FUNC_NOJIT(FPointerEvent::IsShiftDown));
+	FPointerEvent_.Method("bool IsLeftShiftDown() const", FUNC_NOJIT(FPointerEvent::IsLeftShiftDown));
+	FPointerEvent_.Method("bool IsRightShiftDown() const", FUNC_NOJIT(FPointerEvent::IsRightShiftDown));
+	FPointerEvent_.Method("bool IsControlDown() const", FUNC_NOJIT(FPointerEvent::IsControlDown));
+	FPointerEvent_.Method("bool IsLeftControlDown() const", FUNC_NOJIT(FPointerEvent::IsLeftControlDown));
+	FPointerEvent_.Method("bool IsRightControlDown() const", FUNC_NOJIT(FPointerEvent::IsRightControlDown));
+	FPointerEvent_.Method("bool IsAltDown() const", FUNC_NOJIT(FPointerEvent::IsAltDown));
+	FPointerEvent_.Method("bool IsLeftAltDown() const", FUNC_NOJIT(FPointerEvent::IsLeftAltDown));
+	FPointerEvent_.Method("bool IsRightAltDown() const", FUNC_NOJIT(FPointerEvent::IsRightAltDown));
+	FPointerEvent_.Method("bool IsCommandDown() const", FUNC_NOJIT(FPointerEvent::IsCommandDown));
+	FPointerEvent_.Method("bool IsLeftCommandDown() const", FUNC_NOJIT(FPointerEvent::IsLeftCommandDown));
+	FPointerEvent_.Method("bool IsRightCommandDown() const", FUNC_NOJIT(FPointerEvent::IsRightCommandDown));
+	FPointerEvent_.Method("bool AreCapsLocked() const", FUNC_NOJIT(FPointerEvent::AreCapsLocked));
+	FPointerEvent_.Method("uint32 GetUserIndex() const", FUNC_NOJIT(FPointerEvent::GetUserIndex));
+	FPointerEvent_.Method("FPlatformUserId GetPlatformUserid() const", FUNC_NOJIT(FPointerEvent::GetPlatformUserId));
+	FPointerEvent_.Method("FInputDeviceId GetInputDeviceId() const", FUNC_NOJIT(FPointerEvent::GetInputDeviceId));
 
 	FPointerEvent_.Method("FVector2D GetScreenSpacePosition() const", [](FPointerEvent* Event) -> FVector2D { return FVector2D(Event->GetScreenSpacePosition()); });
 	FPointerEvent_.Method("FVector2D GetLastScreenSpacePosition() const", [](FPointerEvent* Event) -> FVector2D { return FVector2D(Event->GetLastScreenSpacePosition()); });
 	FPointerEvent_.Method("FVector2D GetCursorDelta() const", [](FPointerEvent* Event) -> FVector2D { return FVector2D(Event->GetCursorDelta()); });
 	FPointerEvent_.Method("FVector2D GetGestureDelta() const", [](FPointerEvent* Event) -> FVector2D { return FVector2D(Event->GetGestureDelta()); });
 
-	FPointerEvent_.Method("bool IsMouseButtonDown(FKey MouseButton) const", &FPointerEvent::IsMouseButtonDown);
-	FPointerEvent_.Method("FKey GetEffectingButton() const", &FPointerEvent::GetEffectingButton);
-	FPointerEvent_.Method("float32 GetWheelDelta() const", &FPointerEvent::GetWheelDelta);
-	FPointerEvent_.Method("uint32 GetPointerIndex() const", &FPointerEvent::GetPointerIndex);
-	FPointerEvent_.Method("uint32 GetTouchpadIndex() const", &FPointerEvent::GetTouchpadIndex);
-	FPointerEvent_.Method("float32 GetTouchForce() const", &FPointerEvent::GetTouchForce);
-	FPointerEvent_.Method("bool IsTouchEvent() const", &FPointerEvent::IsTouchEvent);
-	FPointerEvent_.Method("bool IsTouchForceChangedEvent() const", &FPointerEvent::IsTouchForceChangedEvent);
-	FPointerEvent_.Method("bool IsTouchFirstMoveEvent() const", &FPointerEvent::IsTouchFirstMoveEvent);
-	FPointerEvent_.Method("bool IsDirectionInvertedFromDevice() const", &FPointerEvent::IsDirectionInvertedFromDevice);
+	FPointerEvent_.Method("bool IsMouseButtonDown(FKey MouseButton) const", FUNC_NOJIT(FPointerEvent::IsMouseButtonDown));
+	FPointerEvent_.Method("FKey GetEffectingButton() const", FUNC_NOJIT(FPointerEvent::GetEffectingButton));
+	FPointerEvent_.Method("float32 GetWheelDelta() const", FUNC_NOJIT(FPointerEvent::GetWheelDelta));
+	FPointerEvent_.Method("uint32 GetPointerIndex() const", FUNC_NOJIT(FPointerEvent::GetPointerIndex));
+	FPointerEvent_.Method("uint32 GetTouchpadIndex() const", FUNC_NOJIT(FPointerEvent::GetTouchpadIndex));
+	FPointerEvent_.Method("float32 GetTouchForce() const", FUNC_NOJIT(FPointerEvent::GetTouchForce));
+	FPointerEvent_.Method("bool IsTouchEvent() const", FUNC_NOJIT(FPointerEvent::IsTouchEvent));
+	FPointerEvent_.Method("bool IsTouchForceChangedEvent() const", FUNC_NOJIT(FPointerEvent::IsTouchForceChangedEvent));
+	FPointerEvent_.Method("bool IsTouchFirstMoveEvent() const", FUNC_NOJIT(FPointerEvent::IsTouchFirstMoveEvent));
+	FPointerEvent_.Method("bool IsDirectionInvertedFromDevice() const", FUNC_NOJIT(FPointerEvent::IsDirectionInvertedFromDevice));
 
 	auto FEventReply_ = FAngelscriptBinds::ExistingClass("FEventReply");
 	FEventReply_.Method("FEventReply& PreventThrottling() accept_temporary_this", [](FEventReply& Event) -> FEventReply&
@@ -228,59 +228,59 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds:
 	}
 
 	auto FNavigationEvent_ = FAngelscriptBinds::ExistingClass("FNavigationEvent");
-	FNavigationEvent_.Method("bool IsRepeat() const", &FNavigationEvent::IsRepeat);
-	FNavigationEvent_.Method("bool IsShiftDown() const", &FNavigationEvent::IsShiftDown);
-	FNavigationEvent_.Method("bool IsLeftShiftDown() const", &FNavigationEvent::IsLeftShiftDown);
-	FNavigationEvent_.Method("bool IsRightShiftDown() const", &FNavigationEvent::IsRightShiftDown);
-	FNavigationEvent_.Method("bool IsControlDown() const", &FNavigationEvent::IsControlDown);
-	FNavigationEvent_.Method("bool IsLeftControlDown() const", &FNavigationEvent::IsLeftControlDown);
-	FNavigationEvent_.Method("bool IsRightControlDown() const", &FNavigationEvent::IsRightControlDown);
-	FNavigationEvent_.Method("bool IsAltDown() const", &FNavigationEvent::IsAltDown);
-	FNavigationEvent_.Method("bool IsLeftAltDown() const", &FNavigationEvent::IsLeftAltDown);
-	FNavigationEvent_.Method("bool IsRightAltDown() const", &FNavigationEvent::IsRightAltDown);
-	FNavigationEvent_.Method("bool IsCommandDown() const", &FNavigationEvent::IsCommandDown);
-	FNavigationEvent_.Method("bool IsLeftCommandDown() const", &FNavigationEvent::IsLeftCommandDown);
-	FNavigationEvent_.Method("bool IsRightCommandDown() const", &FNavigationEvent::IsRightCommandDown);
-	FNavigationEvent_.Method("bool AreCapsLocked() const", &FNavigationEvent::AreCapsLocked);
-	FNavigationEvent_.Method("uint32 GetUserIndex() const", &FNavigationEvent::GetUserIndex);
-	FNavigationEvent_.Method("FPlatformUserId GetPlatformUserid() const", &FNavigationEvent::GetPlatformUserId);
-	FNavigationEvent_.Method("FInputDeviceId GetInputDeviceId() const", &FNavigationEvent::GetInputDeviceId);
+	FNavigationEvent_.Method("bool IsRepeat() const", FUNC_NOJIT(FNavigationEvent::IsRepeat));
+	FNavigationEvent_.Method("bool IsShiftDown() const", FUNC_NOJIT(FNavigationEvent::IsShiftDown));
+	FNavigationEvent_.Method("bool IsLeftShiftDown() const", FUNC_NOJIT(FNavigationEvent::IsLeftShiftDown));
+	FNavigationEvent_.Method("bool IsRightShiftDown() const", FUNC_NOJIT(FNavigationEvent::IsRightShiftDown));
+	FNavigationEvent_.Method("bool IsControlDown() const", FUNC_NOJIT(FNavigationEvent::IsControlDown));
+	FNavigationEvent_.Method("bool IsLeftControlDown() const", FUNC_NOJIT(FNavigationEvent::IsLeftControlDown));
+	FNavigationEvent_.Method("bool IsRightControlDown() const", FUNC_NOJIT(FNavigationEvent::IsRightControlDown));
+	FNavigationEvent_.Method("bool IsAltDown() const", FUNC_NOJIT(FNavigationEvent::IsAltDown));
+	FNavigationEvent_.Method("bool IsLeftAltDown() const", FUNC_NOJIT(FNavigationEvent::IsLeftAltDown));
+	FNavigationEvent_.Method("bool IsRightAltDown() const", FUNC_NOJIT(FNavigationEvent::IsRightAltDown));
+	FNavigationEvent_.Method("bool IsCommandDown() const", FUNC_NOJIT(FNavigationEvent::IsCommandDown));
+	FNavigationEvent_.Method("bool IsLeftCommandDown() const", FUNC_NOJIT(FNavigationEvent::IsLeftCommandDown));
+	FNavigationEvent_.Method("bool IsRightCommandDown() const", FUNC_NOJIT(FNavigationEvent::IsRightCommandDown));
+	FNavigationEvent_.Method("bool AreCapsLocked() const", FUNC_NOJIT(FNavigationEvent::AreCapsLocked));
+	FNavigationEvent_.Method("uint32 GetUserIndex() const", FUNC_NOJIT(FNavigationEvent::GetUserIndex));
+	FNavigationEvent_.Method("FPlatformUserId GetPlatformUserid() const", FUNC_NOJIT(FNavigationEvent::GetPlatformUserId));
+	FNavigationEvent_.Method("FInputDeviceId GetInputDeviceId() const", FUNC_NOJIT(FNavigationEvent::GetInputDeviceId));
 
-	FNavigationEvent_.Method("EUINavigation GetNavigationType() const", &FNavigationEvent::GetNavigationType);
-	FNavigationEvent_.Method("ENavigationGenesis GetNavigationGenesis() const", &FNavigationEvent::GetNavigationGenesis);
+	FNavigationEvent_.Method("EUINavigation GetNavigationType() const", FUNC_NOJIT(FNavigationEvent::GetNavigationType));
+	FNavigationEvent_.Method("ENavigationGenesis GetNavigationGenesis() const", FUNC_NOJIT(FNavigationEvent::GetNavigationGenesis));
 
 	auto FAnalogInputEvent_ = FAngelscriptBinds::ExistingClass("FAnalogInputEvent");
-	FAnalogInputEvent_.Method("float32 GetAnalogValue() const", &FAnalogInputEvent::GetAnalogValue);
-	FAnalogInputEvent_.Method("uint32 GetUserIndex() const", &FAnalogInputEvent::GetUserIndex);
-	FAnalogInputEvent_.Method("FPlatformUserId GetPlatformUserid() const", &FAnalogInputEvent::GetPlatformUserId);
-	FAnalogInputEvent_.Method("FInputDeviceId GetInputDeviceId() const", &FAnalogInputEvent::GetInputDeviceId);
-	FAnalogInputEvent_.Method("FKey GetKey() const", &FAnalogInputEvent::GetKey);
-	FAnalogInputEvent_.Method("uint32 GetKeyCode() const", &FAnalogInputEvent::GetKeyCode);
+	FAnalogInputEvent_.Method("float32 GetAnalogValue() const", FUNC_NOJIT(FAnalogInputEvent::GetAnalogValue));
+	FAnalogInputEvent_.Method("uint32 GetUserIndex() const", FUNC_NOJIT(FAnalogInputEvent::GetUserIndex));
+	FAnalogInputEvent_.Method("FPlatformUserId GetPlatformUserid() const", FUNC_NOJIT(FAnalogInputEvent::GetPlatformUserId));
+	FAnalogInputEvent_.Method("FInputDeviceId GetInputDeviceId() const", FUNC_NOJIT(FAnalogInputEvent::GetInputDeviceId));
+	FAnalogInputEvent_.Method("FKey GetKey() const", FUNC_NOJIT(FAnalogInputEvent::GetKey));
+	FAnalogInputEvent_.Method("uint32 GetKeyCode() const", FUNC_NOJIT(FAnalogInputEvent::GetKeyCode));
 
 	auto FFocusEvent_ = FAngelscriptBinds::ExistingClass("FFocusEvent");
-	FFocusEvent_.Method("EFocusCause GetCause() const", &FFocusEvent::GetCause);
-	FFocusEvent_.Method("uint32 GetUser() const", &FFocusEvent::GetUser);
+	FFocusEvent_.Method("EFocusCause GetCause() const", FUNC_NOJIT(FFocusEvent::GetCause));
+	FFocusEvent_.Method("uint32 GetUser() const", FUNC_NOJIT(FFocusEvent::GetUser));
 
 	auto FCharacterEvent_ = FAngelscriptBinds::ExistingClass("FCharacterEvent");
-	FCharacterEvent_.Method("bool IsRepeat() const", &FCharacterEvent::IsRepeat);
-	FCharacterEvent_.Method("bool IsShiftDown() const", &FCharacterEvent::IsShiftDown);
-	FCharacterEvent_.Method("bool IsLeftShiftDown() const", &FCharacterEvent::IsLeftShiftDown);
-	FCharacterEvent_.Method("bool IsRightShiftDown() const", &FCharacterEvent::IsRightShiftDown);
-	FCharacterEvent_.Method("bool IsControlDown() const", &FCharacterEvent::IsControlDown);
-	FCharacterEvent_.Method("bool IsLeftControlDown() const", &FCharacterEvent::IsLeftControlDown);
-	FCharacterEvent_.Method("bool IsRightControlDown() const", &FCharacterEvent::IsRightControlDown);
-	FCharacterEvent_.Method("bool IsAltDown() const", &FCharacterEvent::IsAltDown);
-	FCharacterEvent_.Method("bool IsLeftAltDown() const", &FCharacterEvent::IsLeftAltDown);
-	FCharacterEvent_.Method("bool IsRightAltDown() const", &FCharacterEvent::IsRightAltDown);
-	FCharacterEvent_.Method("bool IsCommandDown() const", &FCharacterEvent::IsCommandDown);
-	FCharacterEvent_.Method("bool IsLeftCommandDown() const", &FCharacterEvent::IsLeftCommandDown);
-	FCharacterEvent_.Method("bool IsRightCommandDown() const", &FCharacterEvent::IsRightCommandDown);
-	FCharacterEvent_.Method("bool AreCapsLocked() const", &FCharacterEvent::AreCapsLocked);
-	FCharacterEvent_.Method("uint32 GetUserIndex() const", &FCharacterEvent::GetUserIndex);
-	FCharacterEvent_.Method("FPlatformUserId GetPlatformUserid() const", &FCharacterEvent::GetPlatformUserId);
-	FCharacterEvent_.Method("FInputDeviceId GetInputDeviceId() const", &FCharacterEvent::GetInputDeviceId);
+	FCharacterEvent_.Method("bool IsRepeat() const", FUNC_NOJIT(FCharacterEvent::IsRepeat));
+	FCharacterEvent_.Method("bool IsShiftDown() const", FUNC_NOJIT(FCharacterEvent::IsShiftDown));
+	FCharacterEvent_.Method("bool IsLeftShiftDown() const", FUNC_NOJIT(FCharacterEvent::IsLeftShiftDown));
+	FCharacterEvent_.Method("bool IsRightShiftDown() const", FUNC_NOJIT(FCharacterEvent::IsRightShiftDown));
+	FCharacterEvent_.Method("bool IsControlDown() const", FUNC_NOJIT(FCharacterEvent::IsControlDown));
+	FCharacterEvent_.Method("bool IsLeftControlDown() const", FUNC_NOJIT(FCharacterEvent::IsLeftControlDown));
+	FCharacterEvent_.Method("bool IsRightControlDown() const", FUNC_NOJIT(FCharacterEvent::IsRightControlDown));
+	FCharacterEvent_.Method("bool IsAltDown() const", FUNC_NOJIT(FCharacterEvent::IsAltDown));
+	FCharacterEvent_.Method("bool IsLeftAltDown() const", FUNC_NOJIT(FCharacterEvent::IsLeftAltDown));
+	FCharacterEvent_.Method("bool IsRightAltDown() const", FUNC_NOJIT(FCharacterEvent::IsRightAltDown));
+	FCharacterEvent_.Method("bool IsCommandDown() const", FUNC_NOJIT(FCharacterEvent::IsCommandDown));
+	FCharacterEvent_.Method("bool IsLeftCommandDown() const", FUNC_NOJIT(FCharacterEvent::IsLeftCommandDown));
+	FCharacterEvent_.Method("bool IsRightCommandDown() const", FUNC_NOJIT(FCharacterEvent::IsRightCommandDown));
+	FCharacterEvent_.Method("bool AreCapsLocked() const", FUNC_NOJIT(FCharacterEvent::AreCapsLocked));
+	FCharacterEvent_.Method("uint32 GetUserIndex() const", FUNC_NOJIT(FCharacterEvent::GetUserIndex));
+	FCharacterEvent_.Method("FPlatformUserId GetPlatformUserid() const", FUNC_NOJIT(FCharacterEvent::GetPlatformUserId));
+	FCharacterEvent_.Method("FInputDeviceId GetInputDeviceId() const", FUNC_NOJIT(FCharacterEvent::GetInputDeviceId));
 
-	FCharacterEvent_.Method("uint16 GetCharacter() const", &FCharacterEvent::GetCharacter);
+	FCharacterEvent_.Method("uint16 GetCharacter() const", FUNC_NOJIT(FCharacterEvent::GetCharacter));
 	FCharacterEvent_.Method("FString GetString() const", [](const FCharacterEvent& Event) -> FString
 	{
 		TCHAR Character = Event.GetCharacter();
@@ -516,11 +516,16 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds:
 		BIND_EKEYS(Android_Menu);
 
 		// Virtual buttons that use other buttons depending on the platform
-		BIND_EKEYS(Virtual_Accept);
-		BIND_EKEYS(Virtual_Back);
+		BIND_EKEYS(Virtual_Gamepad_Accept);
+		BIND_EKEYS(Virtual_Gamepad_Back);
 
 		BIND_EKEYS(Invalid);
 
 #undef BIND_EKEYS
+
+		FAngelscriptBinds::BindGlobalFunction("const FKey GetVirtual_Accept() property", []() -> FKey { return EKeys::Virtual_Gamepad_Accept; });
+		FAngelscriptBinds::DeprecatePreviousBind("Renamed to Virtual_Gamepad_Accept in 5.7");
+		FAngelscriptBinds::BindGlobalFunction("const FKey GetVirtual_Back() property", []() -> FKey { return EKeys::Virtual_Gamepad_Back; });
+		FAngelscriptBinds::DeprecatePreviousBind("Renamed to Virtual_Gamepad_Back in 5.7");
 	}
 });

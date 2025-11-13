@@ -99,7 +99,7 @@ struct FAngelscriptMapType : public FAngelscriptType
 			Usage.SubTypes[1].EmitReferenceInfo(InnerParams);
 		}
 
-		Params.Schema->Add(UE::GC::DeclareMember(Params.Names.Top(), Params.AtOffset, UE::GC::EMemberType::SparseStructArray, InnerSchema.Build()));
+		Params.Schema->Add(UE::GC::DeclareMember(Params.Names.Top(), Params.AtOffset, UE::GC::EMemberType::StructSet, InnerSchema.Build()));
 	}
 
 	bool CanCreateProperty(const FAngelscriptTypeUsage& Usage) const override
@@ -1115,7 +1115,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TMap((int)FAngelscriptBinds::E
 	auto TMap_ = FAngelscriptBinds::ValueClass<FScriptMap>("TMap<class K, class V>", Flags);
 	TMap_.Constructor("void f()", FUNC_TRIVIAL(FAngelscriptMapBinds::Construct));
 
-	TMap_.Destructor("void f()", &FAngelscriptMapBinds::Destruct);
+	TMap_.Destructor("void f()", FUNC_NOJIT(FAngelscriptMapBinds::Destruct));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY(TMap_, "FAngelscriptMapBinds::Destruct", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
@@ -1125,27 +1125,27 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TMap((int)FAngelscriptBinds::E
 		return ValidateMapOperations(TemplateType, ErrorMessage);
 	});
 	
-	TMap_.Method("V& opIndex(const K&in if_handle_then_const Key)", &FAngelscriptMapBinds::OpIndex);
+	TMap_.Method("V& opIndex(const K&in if_handle_then_const Key)", FUNC_NOJIT(FAngelscriptMapBinds::OpIndex));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY(TMap_, "FAngelscriptMapBinds::OpIndex", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TMap_.Method("const V& opIndex(const K&in if_handle_then_const Key) const", &FAngelscriptMapBinds::OpIndex);
+	TMap_.Method("const V& opIndex(const K&in if_handle_then_const Key) const", FUNC_NOJIT(FAngelscriptMapBinds::OpIndex));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY(TMap_, "FAngelscriptMapBinds::OpIndex", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TMap_.Method("void Add(const K&in Key, const V&in Value)", &FAngelscriptMapBinds::Add);
+	TMap_.Method("void Add(const K&in Key, const V&in Value)", FUNC_NOJIT(FAngelscriptMapBinds::Add));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY(TMap_, "FAngelscriptMapBinds::Add", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TMap_.Method("bool Contains(const K&in if_handle_then_const Key) const", &FAngelscriptMapBinds::Contains);
+	TMap_.Method("bool Contains(const K&in if_handle_then_const Key) const", FUNC_NOJIT(FAngelscriptMapBinds::Contains));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY(TMap_, "FAngelscriptMapBinds::Contains", true);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TMap_.Method("bool RemoveAndCopyValue(const K&in if_handle_then_const Key, V&out OutValue)", &FAngelscriptMapBinds::RemoveAndCopyValue);
+	TMap_.Method("bool RemoveAndCopyValue(const K&in if_handle_then_const Key, V&out OutValue)", FUNC_NOJIT(FAngelscriptMapBinds::RemoveAndCopyValue));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY(TMap_, "FAngelscriptMapBinds::RemoveAndCopyValue", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TMap_.Method("bool Remove(const K&in if_handle_then_const Key)", &FAngelscriptMapBinds::Remove);
+	TMap_.Method("bool Remove(const K&in if_handle_then_const Key)", FUNC_NOJIT(FAngelscriptMapBinds::Remove));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY(TMap_, "FAngelscriptMapBinds::Remove", true);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
@@ -1156,37 +1156,37 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TMap((int)FAngelscriptBinds::E
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_BIND_DOCUMENTATION("Find the value associated with the key. If none exists, add and return a new value using the default constructor.")
 
-	TMap_.Method("V& FindOrAdd(const K&in Key, const V&in DefaultValue)", &FAngelscriptMapBinds::FindOrAdd);
+	TMap_.Method("V& FindOrAdd(const K&in Key, const V&in DefaultValue)", FUNC_NOJIT(FAngelscriptMapBinds::FindOrAdd));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY(TMap_, "FAngelscriptMapBinds::FindOrAdd", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_BIND_DOCUMENTATION("Find the value associated with the key. If none exists, add and return new value set to DefaultValue.")
 
-	TMap_.Method("bool Find(const K&in if_handle_then_const Key, V&out OutValue) const", &FAngelscriptMapBinds::Find);
+	TMap_.Method("bool Find(const K&in if_handle_then_const Key, V&out OutValue) const", FUNC_NOJIT(FAngelscriptMapBinds::Find));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY(TMap_, "FAngelscriptMapBinds::Find", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_BIND_DOCUMENTATION("Find the value associated with the key. If none exists, return false. Copies the found value to OutValue.")
 
-	TMap_.Method("TMap<K,V>& opAssign(const TMap<K,V>& Other)", &FAngelscriptMapBinds::OpAssign);
+	TMap_.Method("TMap<K,V>& opAssign(const TMap<K,V>& Other)", FUNC_NOJIT(FAngelscriptMapBinds::OpAssign));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY(TMap_, "FAngelscriptMapBinds::OpAssign", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TMap_.Method("bool OrderIndependentCompareEqual(const TMap<K,V>& Other) const", &FAngelscriptMapBinds::OrderIndependentCompareEqual);
+	TMap_.Method("bool OrderIndependentCompareEqual(const TMap<K,V>& Other) const", FUNC_NOJIT(FAngelscriptMapBinds::OrderIndependentCompareEqual));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY_NEEDSCOMPARE(TMap_, "FAngelscriptMapBinds::OrderIndependentCompareEqual", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TMap_.Method("void Empty(int32 Slack = 0)", &FAngelscriptMapBinds::Empty);
+	TMap_.Method("void Empty(int32 Slack = 0)", FUNC_NOJIT(FAngelscriptMapBinds::Empty));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY(TMap_, "FAngelscriptMapBinds::Empty", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TMap_.Method("void Reset()", &FAngelscriptMapBinds::Reset);
+	TMap_.Method("void Reset()", FUNC_NOJIT(FAngelscriptMapBinds::Reset));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY(TMap_, "FAngelscriptMapBinds::Reset", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TMap_.Method("void GetKeys(TArray<K>& OutKeys) const", &FAngelscriptMapBinds::GetKeys);
+	TMap_.Method("void GetKeys(TArray<K>& OutKeys) const", FUNC_NOJIT(FAngelscriptMapBinds::GetKeys));
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_BIND_DOCUMENTATION("Generates a list of the keys present in the map and stores them in the given array.")
 
-	TMap_.Method("void GetValues(TArray<V>& OutValues) const", &FAngelscriptMapBinds::GetValues);
+	TMap_.Method("void GetValues(TArray<V>& OutValues) const", FUNC_NOJIT(FAngelscriptMapBinds::GetValues));
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_BIND_DOCUMENTATION("Generates a list of the values present in the map and stores them in the given array.")
 
@@ -1224,7 +1224,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TMap((int)FAngelscriptBinds::E
 	TMapIterator_.Constructor("void f(const TMapIterator<K,V>& Other)", FUNC_TRIVIAL(FMapIterator::CopyConstruct));
 
 #if AS_ITERATOR_DEBUGGING
-	TMapIterator_.Destructor("void f()", &FMapIterator::Destruct);
+	TMapIterator_.Destructor("void f()", FUNC_NOJIT(FMapIterator::Destruct));
 #endif
 
 	TMapIterator_.Method("TMapIterator<K,V>& opAssign(const TMapIterator<K,V>& Other)", METHOD_TRIVIAL(FMapIterator, Assignment));
@@ -1245,7 +1245,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TMap((int)FAngelscriptBinds::E
 	FAngelscriptType::Register(MapConstIteratorType);
 
 #if AS_ITERATOR_DEBUGGING
-	TMapConstIterator_.Destructor("void f()", &FMapIterator::Destruct);
+	TMapConstIterator_.Destructor("void f()", FUNC_NOJIT(FMapIterator::Destruct));
 #endif
 
 	TMapConstIterator_.Method("TMapConstIterator<K,V>& opAssign(const TMapConstIterator<K,V>& Other)", METHOD_TRIVIAL(FMapIterator, Assignment));

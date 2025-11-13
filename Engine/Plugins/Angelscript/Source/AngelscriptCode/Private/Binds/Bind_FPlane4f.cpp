@@ -25,7 +25,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FPlane4f(FAngelscriptBinds::EO
 	});
 	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
-	FPlane4f_.Method("float32 PlaneDot(const FVector3f& Location) const", METHODPR_TRIVIAL(float, FPlane4f, PlaneDot, (const FVector3f&)));
+	FPlane4f_.Method("float32 PlaneDot(const FVector3f& Location) const", METHODPR_TRIVIAL(float, FPlane4f, PlaneDot, (const FVector3f&) const));
 	FPlane4f_.Method("FVector3f GetOrigin() const", METHOD_TRIVIAL(FPlane4f, GetOrigin));
 	FPlane4f_.Method("const FVector3f& GetNormal() const", METHOD_TRIVIAL(FPlane4f, GetNormal));
 

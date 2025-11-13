@@ -231,16 +231,16 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FText_Operations(FAngelscriptB
 		FAngelscriptBinds::BindGlobalFunction("FText AsTimespan(const FTimespan& Timespan) no_discard",
 			[](const FTimespan& Timespan) -> FText { return FText::AsTimespan(Timespan); });
 
-		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(float32 Val, const FNumberFormattingOptions& Options) no_discard", &AsNumber_TextFormat<float>);
-		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(float64 Val, const FNumberFormattingOptions& Options) no_discard", &AsNumber_TextFormat<double>);
-		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(int8 Val, const FNumberFormattingOptions& Options) no_discard", &AsNumber_TextFormat<int8>);
-		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(int16 Val, const FNumberFormattingOptions& Options) no_discard", &AsNumber_TextFormat<int16>);
-		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(int32 Val, const FNumberFormattingOptions& Options) no_discard", &AsNumber_TextFormat<int32>);
-		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(int64 Val, const FNumberFormattingOptions& Options) no_discard", &AsNumber_TextFormat<int64>);
-		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(uint8 Val, const FNumberFormattingOptions& Options) no_discard", &AsNumber_TextFormat<uint8>);
-		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(uint16 Val, const FNumberFormattingOptions& Options) no_discard", &AsNumber_TextFormat<uint16>);
-		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(uint32 Val, const FNumberFormattingOptions& Options) no_discard", &AsNumber_TextFormat<uint32>);
-		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(uint64 Val, const FNumberFormattingOptions& Options) no_discard", &AsNumber_TextFormat<uint64>);
+		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(float32 Val, const FNumberFormattingOptions& Options) no_discard", AS_CALLER((&AsNumber_TextFormat<float>)));
+		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(float64 Val, const FNumberFormattingOptions& Options) no_discard", AS_CALLER((&AsNumber_TextFormat<double>)));
+		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(int8 Val, const FNumberFormattingOptions& Options) no_discard", AS_CALLER((&AsNumber_TextFormat<int8>)));
+		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(int16 Val, const FNumberFormattingOptions& Options) no_discard", AS_CALLER((&AsNumber_TextFormat<int16>)));
+		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(int32 Val, const FNumberFormattingOptions& Options) no_discard", AS_CALLER((&AsNumber_TextFormat<int32>)));
+		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(int64 Val, const FNumberFormattingOptions& Options) no_discard", AS_CALLER((&AsNumber_TextFormat<int64>)));
+		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(uint8 Val, const FNumberFormattingOptions& Options) no_discard", AS_CALLER((&AsNumber_TextFormat<uint8>)));
+		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(uint16 Val, const FNumberFormattingOptions& Options) no_discard", AS_CALLER((&AsNumber_TextFormat<uint16>)));
+		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(uint32 Val, const FNumberFormattingOptions& Options) no_discard", AS_CALLER((&AsNumber_TextFormat<uint32>)));
+		FAngelscriptBinds::BindGlobalFunction("FText AsNumber(uint64 Val, const FNumberFormattingOptions& Options) no_discard", AS_CALLER((&AsNumber_TextFormat<uint64>)));
 		
 		FAngelscriptBinds::BindGlobalFunction("FText AsMemory(uint64 NumBytes) no_discard",
 			[](uint64 NumBytes) -> FText { return FText::AsMemory(NumBytes); });
@@ -250,8 +250,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FText_Operations(FAngelscriptB
 		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0, const ?& Arg1, const ?& Arg2) no_discard", &Generic_TextFormat);
 		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0, const ?& Arg1, const ?& Arg2, const ?& Arg3) no_discard", &Generic_TextFormat);
 		FAngelscriptBinds::BindGlobalGenericFunction("FText Format(const FText& Format, const ?& Arg0, const ?& Arg1, const ?& Arg2, const ?& Arg3, const ?& Arg4) no_discard", &Generic_TextFormat);
-		FAngelscriptBinds::BindGlobalFunction("FText Format(const FText& Format, const TMap<FString, FFormatArgumentValue>& Arguments) no_discard", &Named_TextFormat);
-		FAngelscriptBinds::BindGlobalFunction("FText Format(const FText& Format, const TArray<FFormatArgumentValue>& Arguments) no_discard", &Ordered_TextFormat);
+		FAngelscriptBinds::BindGlobalFunction("FText Format(const FText& Format, const TMap<FString, FFormatArgumentValue>& Arguments) no_discard", FUNC_NOJIT(Named_TextFormat));
+		FAngelscriptBinds::BindGlobalFunction("FText Format(const FText& Format, const TArray<FFormatArgumentValue>& Arguments) no_discard", FUNC_NOJIT(Ordered_TextFormat));
 
 		FAngelscriptBinds::BindGlobalFunction("void GetFormatPatternParameters(const FText& Fmt, TArray<FString>&out ParameterNames)",
 			[](const FText& Fmt, TArray<FString>& ParameterNames) -> void { FText::GetFormatPatternParameters(Fmt, ParameterNames); });

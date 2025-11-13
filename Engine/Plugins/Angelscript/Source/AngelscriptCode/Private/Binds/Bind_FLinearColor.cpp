@@ -186,10 +186,10 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FLinearColor(FAngelscriptBinds
 
 	{
 		FAngelscriptBinds::FNamespace ns("FLinearColor");
-		FAngelscriptBinds::BindGlobalFunction("FLinearColor MakeRandomColor() no_discard", &FLinearColor::MakeRandomColor);
-		FAngelscriptBinds::BindGlobalFunction("FLinearColor MakeFromColorTemperature(float32 Temp) no_discard", &FLinearColor::MakeFromColorTemperature);
-		FAngelscriptBinds::BindGlobalFunction("FLinearColor MakeFromHSV8(uint8 H, uint8 S, uint8 V) no_discard", &FLinearColor::MakeFromHSV8);
-		FAngelscriptBinds::BindGlobalFunction("FLinearColor LerpUsingHSV(const FLinearColor& From, const FLinearColor& To, const float32 Progress) no_discard", &FLinearColor::LerpUsingHSV);
+		FAngelscriptBinds::BindGlobalFunction("FLinearColor MakeRandomColor() no_discard", FUNC(FLinearColor::MakeRandomColor));
+		FAngelscriptBinds::BindGlobalFunction("FLinearColor MakeFromColorTemperature(float32 Temp) no_discard", FUNC(FLinearColor::MakeFromColorTemperature));
+		FAngelscriptBinds::BindGlobalFunction("FLinearColor MakeFromHSV8(uint8 H, uint8 S, uint8 V) no_discard", FUNC(FLinearColor::MakeFromHSV8));
+		FAngelscriptBinds::BindGlobalFunction("FLinearColor LerpUsingHSV(const FLinearColor& From, const FLinearColor& To, const float32 Progress) no_discard", FUNC(FLinearColor::LerpUsingHSV));
 
 		FAngelscriptBinds::BindGlobalFunction("FLinearColor MakeFromHex(uint32 HexColor, bool bSRGB = true) no_discard", [](uint32 HexColor, bool bSRGB) -> FLinearColor
 		{

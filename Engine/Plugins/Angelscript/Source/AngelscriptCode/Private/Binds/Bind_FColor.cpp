@@ -47,10 +47,10 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FColor(FAngelscriptBinds::EOrd
 
 	{
 		FAngelscriptBinds::FNamespace ns("FColor");
-		FAngelscriptBinds::BindGlobalFunction("FColor FromHex(const FString& HexString) no_discard", &FColor::FromHex);
-		FAngelscriptBinds::BindGlobalFunction("FColor MakeRandomColor() no_discard", &FColor::MakeRandomColor);
-		FAngelscriptBinds::BindGlobalFunction("FColor MakeRedToGreenColorFromScalar(float32 Scalar) no_discard", &FColor::MakeRedToGreenColorFromScalar);
-		FAngelscriptBinds::BindGlobalFunction("FColor MakeFromColorTemperature(float32 Temp) no_discard", &FColor::MakeFromColorTemperature);
+		FAngelscriptBinds::BindGlobalFunction("FColor FromHex(const FString& HexString) no_discard", FUNC(FColor::FromHex));
+		FAngelscriptBinds::BindGlobalFunction("FColor MakeRandomColor() no_discard", FUNC(FColor::MakeRandomColor));
+		FAngelscriptBinds::BindGlobalFunction("FColor MakeRedToGreenColorFromScalar(float32 Scalar) no_discard", FUNC(FColor::MakeRedToGreenColorFromScalar));
+		FAngelscriptBinds::BindGlobalFunction("FColor MakeFromColorTemperature(float32 Temp) no_discard", FUNC(FColor::MakeFromColorTemperature));
 
 		FAngelscriptBinds::BindGlobalVariable("FColor White", &FColor::White);
 		FAngelscriptBinds::BindGlobalVariable("FColor Black", &FColor::Black);

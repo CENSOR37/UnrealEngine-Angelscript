@@ -144,67 +144,73 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FMath([]
 	);
 
 	// The helper macros break due to the , for stuff with multiple template arguments
-#if AS_CAN_GENERATE_JIT
-	FAngelscriptBinds::BindGlobalFunction("float64 Lerp(const float64& A, const float64& B, const float64& Alpha) no_discard", &FMath::Lerp<double, double>, "FMath::Lerp<double, double>", true);
-	FAngelscriptBinds::BindGlobalFunction("float32 Lerp(const float32& A, const float32& B, const float32& Alpha) no_discard", &FMath::Lerp<float, float>, "FMath::Lerp<float, float>", true);
+	FAngelscriptBinds::BindGlobalFunction("float64 Lerp(const float64& A, const float64& B, const float64& Alpha) no_discard",
+		AS_CALLER((&FMath::Lerp<double, double>)), "FMath::Lerp<double, double>", true);
 
-	FAngelscriptBinds::BindGlobalFunction("FVector Lerp(const FVector& A, const FVector& B, const float64& Alpha) no_discard", &FMath::Lerp<FVector, double>, "FMath::Lerp<FVector, double>", true);
-	FAngelscriptBinds::BindGlobalFunction("FVector2D Lerp(const FVector2D& A, const FVector2D& B, const float64& Alpha) no_discard", &FMath::Lerp<FVector2D, double>, "FMath::Lerp<FVector2D, double>", true);
+	FAngelscriptBinds::BindGlobalFunction("float32 Lerp(const float32& A, const float32& B, const float32& Alpha) no_discard",
+		AS_CALLER((&FMath::Lerp<float, float>)), "FMath::Lerp<float, float>", true);
 
-	FAngelscriptBinds::BindGlobalFunction("FVector3f Lerp(const FVector3f& A, const FVector3f& B, const float32& Alpha) no_discard", &FMath::Lerp<FVector3f, float>, "FMath::Lerp<FVector3f, float>", true);
-	FAngelscriptBinds::BindGlobalFunction("FVector2f Lerp(const FVector2f& A, const FVector2f& B, const float32& Alpha) no_discard", &FMath::Lerp<FVector2f, float>, "FMath::Lerp<FVector2f, float>", true);
+	FAngelscriptBinds::BindGlobalFunction("FVector Lerp(const FVector& A, const FVector& B, const float64& Alpha) no_discard",
+		AS_CALLER((&FMath::Lerp<FVector, double>)), "FMath::Lerp<FVector, double>", true);
+	FAngelscriptBinds::BindGlobalFunction("FVector2D Lerp(const FVector2D& A, const FVector2D& B, const float64& Alpha) no_discard",
+		AS_CALLER((&FMath::Lerp<FVector2D, double>)), "FMath::Lerp<FVector2D, double>", true);
 
-	FAngelscriptBinds::BindGlobalFunction("FVector VLerp(const FVector& A, const FVector& B, const FVector& Alpha) no_discard", &FMath::Lerp<FVector, FVector>, "FMath::Lerp<FVector, FVector>", true);
-	FAngelscriptBinds::BindGlobalFunction("FLinearColor Lerp(const FLinearColor& A, const FLinearColor& B, const float32& Alpha) no_discard", &FMath::Lerp<FLinearColor, float>, "FMath::Lerp<FLinearColor, float>", true);
+	FAngelscriptBinds::BindGlobalFunction("FVector3f Lerp(const FVector3f& A, const FVector3f& B, const float32& Alpha) no_discard",
+		AS_CALLER((&FMath::Lerp<FVector3f, float>)), "FMath::Lerp<FVector3f, float>", true);
+	FAngelscriptBinds::BindGlobalFunction("FVector2f Lerp(const FVector2f& A, const FVector2f& B, const float32& Alpha) no_discard",
+		AS_CALLER((&FMath::Lerp<FVector2f, float>)), "FMath::Lerp<FVector2f, float>", true);
 
-	FAngelscriptBinds::BindGlobalFunction("bool IsWithin(const float64& TestValue, const float64& MinValue, const float64& MaxValue) no_discard", &FMath::IsWithin<double, double>, "FMath::IsWithin<double, double>", true);
-	FAngelscriptBinds::BindGlobalFunction("bool IsWithin(const float32& TestValue, const float32&  MinValue, const float32&  MaxValue) no_discard",& FMath::IsWithin<float, float>, "FMath::IsWithin<float, float>", true);
-	FAngelscriptBinds::BindGlobalFunction("bool IsWithin(const int32& TestValue, const int32& MinValue, const int32& MaxValue) no_discard", &FMath::IsWithin<int32, int32>, "FMath::IsWithin<int32, int32>", true);
+	FAngelscriptBinds::BindGlobalFunction("FVector VLerp(const FVector& A, const FVector& B, const FVector& Alpha) no_discard",
+		AS_CALLER((&FMath::Lerp<FVector, FVector>)), "FMath::Lerp<FVector, FVector>", true);
+	FAngelscriptBinds::BindGlobalFunction("FLinearColor Lerp(const FLinearColor& A, const FLinearColor& B, const float32& Alpha) no_discard",
+		AS_CALLER((&FMath::Lerp<FLinearColor, float>)), "FMath::Lerp<FLinearColor, float>", true);
 
-	FAngelscriptBinds::BindGlobalFunction("bool IsWithinInclusive(const float64& TestValue, const float64& MinValue, const float64& MaxValue) no_discard", &FMath::IsWithinInclusive<double, double>, "FMath::IsWithinInclusive<double, double>", true);
-	FAngelscriptBinds::BindGlobalFunction("bool IsWithinInclusive(const float32& TestValue, const float32&  MinValue, const float32&  MaxValue) no_discard",& FMath::IsWithinInclusive<float, float>, "FMath::IsWithinInclusive<float, float>", true);
-	FAngelscriptBinds::BindGlobalFunction("bool IsWithinInclusive(const int32& TestValue, const int32& MinValue, const int32& MaxValue) no_discard", &FMath::IsWithinInclusive<int32, int32>, "FMath::IsWithinInclusive<int32, int32>", true);
-#else
-	FAngelscriptBinds::BindGlobalFunction("float64 Lerp(const float64& A, const float64& B, const float64& Alpha) no_discard", &FMath::Lerp<double, double>);
-	FAngelscriptBinds::BindGlobalFunction("float32 Lerp(const float32& A, const float32& B, const float32& Alpha) no_discard", &FMath::Lerp<float, float>);
+	FAngelscriptBinds::BindGlobalFunction("bool IsWithin(const float64& TestValue, const float64& MinValue, const float64& MaxValue) no_discard",
+		AS_CALLER((&FMath::IsWithin<double, double>)), "FMath::IsWithin<double, double>", true);
+	FAngelscriptBinds::BindGlobalFunction("bool IsWithin(const float32& TestValue, const float32&  MinValue, const float32&  MaxValue) no_discard",
+		AS_CALLER((&FMath::IsWithin<float, float>)), "FMath::IsWithin<float, float>", true);
+	FAngelscriptBinds::BindGlobalFunction("bool IsWithin(const int32& TestValue, const int32& MinValue, const int32& MaxValue) no_discard",
+		AS_CALLER((&FMath::IsWithin<int32, int32>)), "FMath::IsWithin<int32, int32>", true);
 
-	FAngelscriptBinds::BindGlobalFunction("FVector Lerp(const FVector& A, const FVector& B, const float64& Alpha) no_discard", &FMath::Lerp<FVector, double>);
-	FAngelscriptBinds::BindGlobalFunction("FVector2D Lerp(const FVector2D& A, const FVector2D& B, const float64& Alpha) no_discard", &FMath::Lerp<FVector2D, double>);
+	FAngelscriptBinds::BindGlobalFunction("bool IsWithinInclusive(const float64& TestValue, const float64& MinValue, const float64& MaxValue) no_discard",
+		AS_CALLER((&FMath::IsWithinInclusive<double, double>)), "FMath::IsWithinInclusive<double, double>", true);
+	FAngelscriptBinds::BindGlobalFunction("bool IsWithinInclusive(const float32& TestValue, const float32&  MinValue, const float32&  MaxValue) no_discard",
+		AS_CALLER((&FMath::IsWithinInclusive<float, float>)), "FMath::IsWithinInclusive<float, float>", true);
+	FAngelscriptBinds::BindGlobalFunction("bool IsWithinInclusive(const int32& TestValue, const int32& MinValue, const int32& MaxValue) no_discard",
+		AS_CALLER((&FMath::IsWithinInclusive<int32, int32>)), "FMath::IsWithinInclusive<int32, int32>", true);
 
-	FAngelscriptBinds::BindGlobalFunction("FVector3f Lerp(const FVector3f& A, const FVector3f& B, const float32& Alpha) no_discard", &FMath::Lerp<FVector3f, float>);
-	FAngelscriptBinds::BindGlobalFunction("FVector2f Lerp(const FVector2f& A, const FVector2f& B, const float32& Alpha) no_discard", &FMath::Lerp<FVector2f, float>);
+	FAngelscriptBinds::BindGlobalFunction("float64 CubicInterp(const float64& Point0, const float64& Tangent0, const float64& Point1, const float64& Tangent1, const float64& Alpha) no_discard",
+		AS_CALLER((&FMath::CubicInterp<double, double>)), "FMath::CubicInterp<double, double>", true);
 
-	FAngelscriptBinds::BindGlobalFunction("FVector VLerp(const FVector& A, const FVector& B, const FVector& Alpha) no_discard", &FMath::Lerp<FVector, FVector>);
-	FAngelscriptBinds::BindGlobalFunction("FLinearColor Lerp(const FLinearColor& A, const FLinearColor& B, const float32& Alpha) no_discard", &FMath::Lerp<FLinearColor, float>);
+	FAngelscriptBinds::BindGlobalFunction("FVector CubicInterp(const FVector& Point0, const FVector& Tangent0, const FVector& Point1, const FVector& Tangent1, const float64& Alpha) no_discard",
+		AS_CALLER((&FMath::CubicInterp<FVector, double>)), "FMath::CubicInterp<FVector, double>", true);
+	FAngelscriptBinds::BindGlobalFunction("FQuat CubicInterp(const FQuat& Point0, const FQuat& Tangent0, const FQuat& Point1, const FQuat& Tangent1, const float64& Alpha) no_discard",
+		AS_CALLER((&FMath::CubicInterp<FQuat,double>)), "FMath::CubicInterp<FQuat,double>", true);
 
-	FAngelscriptBinds::BindGlobalFunction("bool IsWithin(const float64& TestValue, const float64& MinValue, const float64& MaxValue) no_discard", &FMath::IsWithin<double, double>);
-	FAngelscriptBinds::BindGlobalFunction("bool IsWithin(const float32& TestValue, const float32&  MinValue, const float32&  MaxValue) no_discard",& FMath::IsWithin<float, float>);
-	FAngelscriptBinds::BindGlobalFunction("bool IsWithin(const int32& TestValue, const int32& MinValue, const int32& MaxValue) no_discard", &FMath::IsWithin<int32, int32>);
+	FAngelscriptBinds::BindGlobalFunction("FVector CubicInterp(const FVector& Point0, const FVector& Tangent0, const FVector& Point1, const FVector& Tangent1, const float32& Alpha) no_discard",
+		AS_CALLER((&FMath::CubicInterp<FVector, float>)), "FMath::CubicInterp<FVector, float>", true);
+	FAngelscriptBinds::BindGlobalFunction("FQuat CubicInterp(const FQuat& Point0, const FQuat& Tangent0, const FQuat& Point1, const FQuat& Tangent1, const float32& Alpha) no_discard",
+		AS_CALLER((&FMath::CubicInterp<FQuat,float>)), "FMath::CubicInterp<FQuat,float>", true);
 
-	FAngelscriptBinds::BindGlobalFunction("bool IsWithinInclusive(const float64& TestValue, const float64& MinValue, const float64& MaxValue) no_discard", &FMath::IsWithinInclusive<double, double>);
-	FAngelscriptBinds::BindGlobalFunction("bool IsWithinInclusive(const float32& TestValue, const float32&  MinValue, const float32&  MaxValue) no_discard",& FMath::IsWithinInclusive<float, float>);
-	FAngelscriptBinds::BindGlobalFunction("bool IsWithinInclusive(const int32& TestValue, const int32& MinValue, const int32& MaxValue) no_discard", &FMath::IsWithinInclusive<int32, int32>);
-#endif
+	FAngelscriptBinds::BindGlobalFunction("FVector3f CubicInterp(const FVector3f& Point0, const FVector3f& Tangent0, const FVector3f& Point1, const FVector3f& Tangent1, const float32& Alpha) no_discard",
+		AS_CALLER((&FMath::CubicInterp<FVector3f, float>)), "FMath::CubicInterp<FVector3f, float>", true);
+	FAngelscriptBinds::BindGlobalFunction("FQuat4f CubicInterp(const FQuat4f& Point0, const FQuat4f& Tangent0, const FQuat4f& Point1, const FQuat4f& Tangent1, const float32& Alpha) no_discard",
+		AS_CALLER((&FMath::CubicInterp<FQuat4f,float>)), "FMath::CubicInterp<FQuat4f,float>", true);
 
-	FAngelscriptBinds::BindGlobalFunction("float64 CubicInterp(const float64& Point0, const float64& Tangent0, const float64& Point1, const float64& Tangent1, const float64& Alpha) no_discard", &FMath::CubicInterp<double, double>, "FMath::CubicInterp<double, double>", true);
+	FAngelscriptBinds::BindGlobalFunction("FVector CubicInterpDerivative(const FVector& Point0, const FVector& Tangent0, const FVector& Point1, const FVector& Tangent1, const float64& Alpha) no_discard",
+		AS_CALLER((&FMath::CubicInterpDerivative<FVector, double>)), "FMath::CubicInterpDerivative<FVector, double>", true);
+	FAngelscriptBinds::BindGlobalFunction("FRotator CubicInterpDerivative(const FRotator& Point0, const FRotator& Tangent0, const FRotator& Point1, const FRotator& Tangent1, const float64& Alpha) no_discard",
+		AS_CALLER((&FMath::CubicInterpDerivative<FRotator, double>)), "FMath::CubicInterpDerivative<FRotator, double>", true);
 
-	FAngelscriptBinds::BindGlobalFunction("FVector CubicInterp(const FVector& Point0, const FVector& Tangent0, const FVector& Point1, const FVector& Tangent1, const float64& Alpha) no_discard", &FMath::CubicInterp<FVector, double>, "FMath::CubicInterp<FVector, double>", true);
-	FAngelscriptBinds::BindGlobalFunction("FQuat CubicInterp(const FQuat& Point0, const FQuat& Tangent0, const FQuat& Point1, const FQuat& Tangent1, const float64& Alpha) no_discard", &FMath::CubicInterp<FQuat,double>, "FMath::CubicInterp<FQuat,double>", true);
+	FAngelscriptBinds::BindGlobalFunction("FVector CubicInterpDerivative(const FVector& Point0, const FVector& Tangent0, const FVector& Point1, const FVector& Tangent1, const float32& Alpha) no_discard",
+		AS_CALLER((&FMath::CubicInterpDerivative<FVector, float>)), "FMath::CubicInterpDerivative<FVector, float>", true);
+	FAngelscriptBinds::BindGlobalFunction("FRotator CubicInterpDerivative(const FRotator& Point0, const FRotator& Tangent0, const FRotator& Point1, const FRotator& Tangent1, const float32& Alpha) no_discard",
+		AS_CALLER((&FMath::CubicInterpDerivative<FRotator, float>)), "FMath::CubicInterpDerivative<FRotator, float>", true);
 
-	FAngelscriptBinds::BindGlobalFunction("FVector CubicInterp(const FVector& Point0, const FVector& Tangent0, const FVector& Point1, const FVector& Tangent1, const float32& Alpha) no_discard", &FMath::CubicInterp<FVector, float>, "FMath::CubicInterp<FVector, float>", true);
-	FAngelscriptBinds::BindGlobalFunction("FQuat CubicInterp(const FQuat& Point0, const FQuat& Tangent0, const FQuat& Point1, const FQuat& Tangent1, const float32& Alpha) no_discard", &FMath::CubicInterp<FQuat,float>, "FMath::CubicInterp<FQuat,float>", true);
-
-	FAngelscriptBinds::BindGlobalFunction("FVector3f CubicInterp(const FVector3f& Point0, const FVector3f& Tangent0, const FVector3f& Point1, const FVector3f& Tangent1, const float32& Alpha) no_discard", &FMath::CubicInterp<FVector3f, float>, "FMath::CubicInterp<FVector3f, float>", true);
-	FAngelscriptBinds::BindGlobalFunction("FQuat4f CubicInterp(const FQuat4f& Point0, const FQuat4f& Tangent0, const FQuat4f& Point1, const FQuat4f& Tangent1, const float32& Alpha) no_discard", &FMath::CubicInterp<FQuat4f,float>, "FMath::CubicInterp<FQuat4f,float>", true);
-
-	FAngelscriptBinds::BindGlobalFunction("FVector CubicInterpDerivative(const FVector& Point0, const FVector& Tangent0, const FVector& Point1, const FVector& Tangent1, const float64& Alpha) no_discard", &FMath::CubicInterpDerivative<FVector, double>, "FMath::CubicInterpDerivative<FVector, double>", true);
-	FAngelscriptBinds::BindGlobalFunction("FRotator CubicInterpDerivative(const FRotator& Point0, const FRotator& Tangent0, const FRotator& Point1, const FRotator& Tangent1, const float64& Alpha) no_discard", &FMath::CubicInterpDerivative<FRotator, double>, "FMath::CubicInterpDerivative<FRotator, double>", true);
-
-	FAngelscriptBinds::BindGlobalFunction("FVector CubicInterpDerivative(const FVector& Point0, const FVector& Tangent0, const FVector& Point1, const FVector& Tangent1, const float32& Alpha) no_discard", &FMath::CubicInterpDerivative<FVector, float>, "FMath::CubicInterpDerivative<FVector, float>", true);
-	FAngelscriptBinds::BindGlobalFunction("FRotator CubicInterpDerivative(const FRotator& Point0, const FRotator& Tangent0, const FRotator& Point1, const FRotator& Tangent1, const float32& Alpha) no_discard", &FMath::CubicInterpDerivative<FRotator, float>, "FMath::CubicInterpDerivative<FRotator, float>", true);
-
-	FAngelscriptBinds::BindGlobalFunction("FVector3f CubicInterpDerivative(const FVector3f& Point0, const FVector3f& Tangent0, const FVector3f& Point1, const FVector3f& Tangent1, const float32& Alpha) no_discard", &FMath::CubicInterpDerivative<FVector3f, float>, "FMath::CubicInterpDerivative<FVector3f, float>", true);
-	FAngelscriptBinds::BindGlobalFunction("FRotator3f CubicInterpDerivative(const FRotator3f& Point0, const FRotator3f& Tangent0, const FRotator3f& Point1, const FRotator3f& Tangent1, const float32& Alpha) no_discard", &FMath::CubicInterpDerivative<FRotator3f, float>, "FMath::CubicInterpDerivative<FRotator3f, float>", true);
+	FAngelscriptBinds::BindGlobalFunction("FVector3f CubicInterpDerivative(const FVector3f& Point0, const FVector3f& Tangent0, const FVector3f& Point1, const FVector3f& Tangent1, const float32& Alpha) no_discard",
+		AS_CALLER((&FMath::CubicInterpDerivative<FVector3f, float>)), "FMath::CubicInterpDerivative<FVector3f, float>", true);
+	FAngelscriptBinds::BindGlobalFunction("FRotator3f CubicInterpDerivative(const FRotator3f& Point0, const FRotator3f& Tangent0, const FRotator3f& Point1, const FRotator3f& Tangent1, const float32& Alpha) no_discard",
+		AS_CALLER((&FMath::CubicInterpDerivative<FRotator3f, float>)), "FMath::CubicInterpDerivative<FRotator3f, float>", true);
 
 	FAngelscriptBinds::BindGlobalFunction("FVector VInterpNormalRotationTo(const FVector& Current, const FVector& Target, float32 DeltaTime, float32 RotationSpeedDegrees) no_discard", FUNC_TRIVIAL(FMath::VInterpNormalRotationTo));
 	FAngelscriptBinds::BindGlobalFunction("FVector VInterpConstantTo(const FVector& Current, const FVector& Target, float32 DeltaTime, float32 InterpSpeed) no_discard", FUNC_TRIVIAL(FMath::VInterpConstantTo));
@@ -270,7 +276,9 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("bool LineSphereIntersection(const FVector& Start, const FVector& Dir, float64 Length, const FVector& Origin, float64 Radius)", FUNC_TRIVIAL(FMath::LineSphereIntersection<double>));
 
 	FAngelscriptBinds::BindGlobalFunction("bool LineBoxIntersection(const FBox& Box, const FVector& Start, const FVector& End, const FVector& StartToEnd)", FUNCPR_TRIVIAL(bool, FMath::LineBoxIntersection, (const FBox&, const FVector&, const FVector&, const FVector&)));
-
+	FAngelscriptBinds::BindGlobalFunction("bool LineExtentBoxIntersection(const FBox& Box, const FVector& Start, const FVector& End, const FVector& Extent, FVector&out HitLocation, FVector&out HitNormal, float32&out HitTime)", FUNCPR_TRIVIAL(bool, FMath::LineExtentBoxIntersection, (const FBox&, const FVector&, const FVector&, const FVector&, FVector&, FVector&, float&)));
+	SCRIPT_BIND_DOCUMENTATION("Swept-Box vs Box test");
+	
 	FAngelscriptBinds::BindGlobalFunction("FVector ClosestPointOnLine(const FVector& LineStart, const FVector& LineEnd, const FVector& Point) no_discard", FUNCPR_TRIVIAL(FVector, FMath::ClosestPointOnLine, (const FVector&, const FVector&, const FVector&)));
 	FAngelscriptBinds::BindGlobalFunction("FVector ClosestPointOnInfiniteLine(const FVector& LineStart, const FVector& LineEnd, const FVector& Point) no_discard", FUNC_TRIVIAL(FMath::ClosestPointOnInfiniteLine));
 
@@ -322,7 +330,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FMath([]
 	FAngelscriptBinds::BindGlobalFunction("bool IsFinite(float64 F) no_discard", FUNCPR_TRIVIAL(bool, FMath::IsFinite, (double)));
 
 	FAngelscriptBinds::BindGlobalFunction("float64 InvSqrt(float64 F) no_discard", FUNCPR_TRIVIAL(double, FMath::InvSqrt, (double)));
-	FAngelscriptBinds::BindGlobalFunction("float64 InvSqrtEst(float64 F) no_discard", FUNCPR_TRIVIAL(double, FMath::InvSqrtEst, (double)));
+	FAngelscriptBinds::BindGlobalFunction("float64 InvSqrtEst(float64 F) no_discard", (double(*)(double))&FMath::InvSqrtEst);
 
 	FAngelscriptBinds::BindGlobalFunction("float64 Fractional(float64 Value) no_discard", FUNCPR_TRIVIAL(double, FMath::Fractional, (double)));
 	FAngelscriptBinds::BindGlobalFunction("float64 Frac(float64 Value) no_discard", FUNCPR_TRIVIAL(double, FMath::Frac, (double)));

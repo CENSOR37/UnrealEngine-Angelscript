@@ -30,10 +30,10 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FGameplayTagQuery(FAngelscript
 		FAngelscriptBinds::FNamespace ns("FGameplayTagQuery");
 		FAngelscriptBinds::BindGlobalVariable("FGameplayTagQuery EmptyQuery", &FGameplayTagQuery::EmptyQuery);
 
-		FAngelscriptBinds::BindGlobalFunction("FGameplayTagQuery MakeQuery_MatchAnyTags(const FGameplayTagContainer& InTags) no_discard", &FGameplayTagQuery::MakeQuery_MatchAnyTags);
-		FAngelscriptBinds::BindGlobalFunction("FGameplayTagQuery MakeQuery_MatchAllTags(const FGameplayTagContainer& InTags) no_discard", &FGameplayTagQuery::MakeQuery_MatchAllTags);
-		FAngelscriptBinds::BindGlobalFunction("FGameplayTagQuery MakeQuery_MatchNoTags(const FGameplayTagContainer& InTags) no_discard", &FGameplayTagQuery::MakeQuery_MatchNoTags);
-		FAngelscriptBinds::BindGlobalFunction("FGameplayTagQuery MakeQuery_MatchTag(const FGameplayTag& InTag) no_discard", &FGameplayTagQuery::MakeQuery_MatchTag);
+		FAngelscriptBinds::BindGlobalFunction("FGameplayTagQuery MakeQuery_MatchAnyTags(const FGameplayTagContainer& InTags) no_discard", FUNC_NOJIT(FGameplayTagQuery::MakeQuery_MatchAnyTags));
+		FAngelscriptBinds::BindGlobalFunction("FGameplayTagQuery MakeQuery_MatchAllTags(const FGameplayTagContainer& InTags) no_discard", FUNC_NOJIT(FGameplayTagQuery::MakeQuery_MatchAllTags));
+		FAngelscriptBinds::BindGlobalFunction("FGameplayTagQuery MakeQuery_MatchNoTags(const FGameplayTagContainer& InTags) no_discard", FUNC_NOJIT(FGameplayTagQuery::MakeQuery_MatchNoTags));
+		FAngelscriptBinds::BindGlobalFunction("FGameplayTagQuery MakeQuery_MatchTag(const FGameplayTag& InTag) no_discard", FUNC_NOJIT(FGameplayTagQuery::MakeQuery_MatchTag));
 	}
 });
 

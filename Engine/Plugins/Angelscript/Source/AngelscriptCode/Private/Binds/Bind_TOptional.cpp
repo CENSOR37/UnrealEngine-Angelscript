@@ -635,20 +635,20 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TOptional(FAngelscriptBinds::E
 	auto TOptional_ = FAngelscriptBinds::ValueClass("TOptional<class T>", sizeof(bool), Flags);
 	FAngelscriptManager::Get().Engine->TemplateSizeCalculatorFunctions.Add((asCObjectType*)TOptional_.GetTypeInfo(), &CalculateOptionalSize);
 
-	TOptional_.Constructor("void f()", &FAngelscriptOptionalBinds::Construct);
+	TOptional_.Constructor("void f()", FUNC_NOJIT(FAngelscriptOptionalBinds::Construct));
 	SCRIPT_NATIVE_TEMPLATED_CALL(TOptional_, "FAngelscriptOptionalBinds::Construct", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TOptional_.ImplicitConstructor("void f(const T&in Other)", &FAngelscriptOptionalBinds::InitConstruct);
+	TOptional_.ImplicitConstructor("void f(const T&in Other)", FUNC_NOJIT(FAngelscriptOptionalBinds::InitConstruct));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY(TOptional_, "FAngelscriptOptionalBinds::InitConstruct", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_BIND_DOCUMENTATION("Initialize the optional with a valid value.\n")
 
-	TOptional_.Constructor("void f(const TOptional<T>& Other)", &FAngelscriptOptionalBinds::CopyConstruct);
+	TOptional_.Constructor("void f(const TOptional<T>& Other)", FUNC_NOJIT(FAngelscriptOptionalBinds::CopyConstruct));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY(TOptional_, "FAngelscriptOptionalBinds::CopyConstruct", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TOptional_.Destructor("void f()", &FAngelscriptOptionalBinds::Destruct);
+	TOptional_.Destructor("void f()", FUNC_NOJIT(FAngelscriptOptionalBinds::Destruct));
 	SCRIPT_NATIVE_TEMPLATED_CALL(TOptional_, "FAngelscriptOptionalBinds::Destruct", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
@@ -658,43 +658,43 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TOptional(FAngelscriptBinds::E
 		return FOptionalOperations::ValidateOptionalOperations(TemplateType, ErrorMessage) != nullptr;
 	});
 
-	TOptional_.Method("TOptional<T>& opAssign(const TOptional<T>& Other)", &FAngelscriptOptionalBinds::OpAssign);
+	TOptional_.Method("TOptional<T>& opAssign(const TOptional<T>& Other)", FUNC_NOJIT(FAngelscriptOptionalBinds::OpAssign));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY(TOptional_, "FAngelscriptOptionalBinds::OpAssign", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TOptional_.Method("TOptional<T>& opAssign(const T&in if_handle_then_const Value)", &FAngelscriptOptionalBinds::OpAssignValue);
+	TOptional_.Method("TOptional<T>& opAssign(const T&in if_handle_then_const Value)", FUNC_NOJIT(FAngelscriptOptionalBinds::OpAssignValue));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY(TOptional_, "FAngelscriptOptionalBinds::OpAssignValue", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TOptional_.Method("bool opEquals(const TOptional<T>& Other) const", &FAngelscriptOptionalBinds::OpEquals);
+	TOptional_.Method("bool opEquals(const TOptional<T>& Other) const", FUNC_NOJIT(FAngelscriptOptionalBinds::OpEquals));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOMPARE(TOptional_, "FAngelscriptOptionalBinds::OpEquals", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TOptional_.Method("bool IsSet() const", &FAngelscriptOptionalBinds::IsSet);
+	TOptional_.Method("bool IsSet() const", FUNC_NOJIT(FAngelscriptOptionalBinds::IsSet));
 	SCRIPT_NATIVE_TEMPLATED_CALL(TOptional_, "FAngelscriptOptionalBinds::IsSet", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_BIND_DOCUMENTATION("Returns if the optional has a valid value. This must be true in order for Get() or GetValue() to be called.\n")
 
-	TOptional_.Method("void Set(const T&in Value) const", &FAngelscriptOptionalBinds::Set);
+	TOptional_.Method("void Set(const T&in Value) const", FUNC_NOJIT(FAngelscriptOptionalBinds::Set));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY(TOptional_, "FAngelscriptOptionalBinds::Set", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TOptional_.Method("const T& GetValue() const", &FAngelscriptOptionalBinds::GetValue);
+	TOptional_.Method("const T& GetValue() const", FUNC_NOJIT(FAngelscriptOptionalBinds::GetValue));
 	SCRIPT_NATIVE_TEMPLATED_CALL(TOptional_, "FAngelscriptOptionalBinds::GetValue", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_BIND_DOCUMENTATION("Gets a const reference to the optional's set value. IsSet() must return true for this function to be called.\n")
 
-	TOptional_.Method("T& GetValue()", &FAngelscriptOptionalBinds::GetValue);
+	TOptional_.Method("T& GetValue()", FUNC_NOJIT(FAngelscriptOptionalBinds::GetValue));
 	SCRIPT_NATIVE_TEMPLATED_CALL(TOptional_, "FAngelscriptOptionalBinds::GetValue", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_BIND_DOCUMENTATION("Gets a non-const reference to the optional's set value. IsSet() must return true for this function to be called.\n")
 
-	TOptional_.Method("const T& Get(const T&in DefaultValue) const", &FAngelscriptOptionalBinds::Get);
+	TOptional_.Method("const T& Get(const T&in DefaultValue) const", FUNC_NOJIT(FAngelscriptOptionalBinds::Get));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY(TOptional_, "FAngelscriptOptionalBinds::Get", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_BIND_DOCUMENTATION("If set returns the optional's set value, otherwise returns DefaultValue")
 
-	TOptional_.Method("void Reset()", &FAngelscriptOptionalBinds::Reset);
+	TOptional_.Method("void Reset()", FUNC_NOJIT(FAngelscriptOptionalBinds::Reset));
 	SCRIPT_NATIVE_TEMPLATED_CALL(TOptional_, "FAngelscriptOptionalBinds::Reset", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_BIND_DOCUMENTATION("Destruct the value inside the optional and unset it.\n")

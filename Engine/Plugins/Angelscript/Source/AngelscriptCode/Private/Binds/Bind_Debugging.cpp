@@ -73,7 +73,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Debugging([]
 	});
 #endif
 
-	FAngelscriptBinds::BindGlobalFunction("void DebugBreak()", &ASDebugBreak);
+	FAngelscriptBinds::BindGlobalFunction("void DebugBreak()", FUNC_NOJIT(ASDebugBreak));
 
 	FAngelscriptBinds::CompileOutAsEnsure(FAngelscriptBinds::BindGlobalFunction(
 	"bool ensure(bool Condition)", [](bool Condition) -> bool

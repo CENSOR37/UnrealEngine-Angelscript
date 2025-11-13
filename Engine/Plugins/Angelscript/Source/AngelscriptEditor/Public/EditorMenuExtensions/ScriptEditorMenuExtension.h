@@ -3,6 +3,7 @@
 #include "Framework/Commands/UICommandList.h"
 #include "AssetRegistry/AssetData.h"
 #include "ToolMenuDelegates.h"
+#include "ToolMenuSection.h"
 #include "ScriptEditorMenuExtension.generated.h"
 
 UENUM(BlueprintType)

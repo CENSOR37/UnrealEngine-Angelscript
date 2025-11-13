@@ -903,10 +903,17 @@ void FArrayOperations::SetNum(FScriptArray& Arr, asCObjectType* Meta, int32 NewN
 	Arr.ArrayNum = NewNum;
 
 	// Default construct values we added
-	if (Ops->bNeedConstruct && NewNum > PrevNum)
+	if (NewNum > PrevNum)
 	{
-		for (int32 i = PrevNum; i < NewNum; ++i)
-			Ops->Type.ConstructValue(Ops->Get(Arr, i));
+		if (Ops->bNeedConstruct)
+		{
+			for (int32 i = PrevNum; i < NewNum; ++i)
+				Ops->Type.ConstructValue(Ops->Get(Arr, i));
+		}
+		else
+		{
+			FMemory::Memzero(Ops->Get(Arr, PrevNum), (NewNum - PrevNum) * Ops->NumBytesPerElement);
+		}
 	}
 }
 
@@ -1301,7 +1308,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrd
 	TArray_.Constructor("void f()", FUNC_TRIVIAL(FArrayOperations::Construct));
 	FAngelscriptType::ArrayTemplateTypeInfo = TArray_.GetTypeInfo();
 
-	TArray_.Destructor("void f()", &FArrayOperations::Destruct);
+	TArray_.Destructor("void f()", FUNC_NOJIT(FArrayOperations::Destruct));
 	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::Destruct", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
@@ -1315,39 +1322,39 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrd
 		return ValidateArrayOperations(TemplateType, ErrorMessage) != nullptr;
 	});
 
-	TArray_.Method("T& opIndex(int __any_implicit_integer Index)", &FArrayOperations::OpIndex);
+	TArray_.Method("T& opIndex(int __any_implicit_integer Index)", FUNC_NOJIT(FArrayOperations::OpIndex));
 	SCRIPT_NATIVE_TARRAY_INDEX(TArray_);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TArray_.Method("const T& opIndex(int __any_implicit_integer Index) const", &FArrayOperations::OpIndex);
+	TArray_.Method("const T& opIndex(int __any_implicit_integer Index) const", FUNC_NOJIT(FArrayOperations::OpIndex));
 	SCRIPT_NATIVE_TARRAY_INDEX(TArray_);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TArray_.Method("TArray<T>& opAssign(const TArray<T>& Other)", &FArrayOperations::OpAssign);
+	TArray_.Method("TArray<T>& opAssign(const TArray<T>& Other)", FUNC_NOJIT(FArrayOperations::OpAssign));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY(TArray_, "FArrayOperations::OpAssign", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TArray_.Method("bool opEquals(const TArray<T>& Other) const", &FArrayOperations::OpEquals);
+	TArray_.Method("bool opEquals(const TArray<T>& Other) const", FUNC_NOJIT(FArrayOperations::OpEquals));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOMPARE(TArray_, "FArrayOperations::OpEquals", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TArray_.Method("void Add(const T&in Value)", &FArrayOperations::Add);
+	TArray_.Method("void Add(const T&in Value)", FUNC_NOJIT(FArrayOperations::Add));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY(TArray_, "FArrayOperations::Add", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TArray_.Method("void Append(const TArray<T>& Other)", &FArrayOperations::Append);
+	TArray_.Method("void Append(const TArray<T>& Other)", FUNC_NOJIT(FArrayOperations::Append));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY(TArray_, "FArrayOperations::Append", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
 	TArray_.Method("void Shuffle()", FUNC(FArrayOperations::Shuffle));
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TArray_.Method("void Swap(int32 __any_implicit_integer FirstIndexToSwap, int32 __any_implicit_integer SecondIndexToSwap)", &FArrayOperations::Swap);
+	TArray_.Method("void Swap(int32 __any_implicit_integer FirstIndexToSwap, int32 __any_implicit_integer SecondIndexToSwap)", FUNC_NOJIT(FArrayOperations::Swap));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY(TArray_, "FArrayOperations::Swap", true);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_BIND_DOCUMENTATION("Swap the element at index FirstIndexToSwap with the element at index SecondIndexToSwap.\n")
 
-	TArray_.Method("void MoveAssignFrom(TArray<T>& OtherArray)", &FArrayOperations::MoveAssignFrom);
+	TArray_.Method("void MoveAssignFrom(TArray<T>& OtherArray)", FUNC_NOJIT(FArrayOperations::MoveAssignFrom));
 	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::MoveAssignFrom", true);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_BIND_DOCUMENTATION(
@@ -1356,34 +1363,34 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrd
 
 	TArray_.Method("bool IsValidIndex(int32 __any_implicit_integer Index) const", FUNC_TRIVIAL(FArrayOperations::IsValidIndex));
 
-	TArray_.Method("const T& Last(int32 __any_implicit_integer IndexFromEnd = 0) const", &FArrayOperations::Last);
+	TArray_.Method("const T& Last(int32 __any_implicit_integer IndexFromEnd = 0) const", FUNC_NOJIT(FArrayOperations::Last));
 	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::Last", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TArray_.Method("T& Last(int32 __any_implicit_integer IndexFromEnd = 0)", &FArrayOperations::Last);
+	TArray_.Method("T& Last(int32 __any_implicit_integer IndexFromEnd = 0)", FUNC_NOJIT(FArrayOperations::Last));
 	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::Last", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TArray_.Method("void Insert(const T&in Value, int32 __any_implicit_integer Index = 0)", &FArrayOperations::Insert);
+	TArray_.Method("void Insert(const T&in Value, int32 __any_implicit_integer Index = 0)", FUNC_NOJIT(FArrayOperations::Insert));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY(TArray_, "FArrayOperations::Insert", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	
-	TArray_.Method("bool AddUnique(const T&in Value)", &FArrayOperations::AddUnique);
+	TArray_.Method("bool AddUnique(const T&in Value)", FUNC_NOJIT(FArrayOperations::AddUnique));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY_NEEDSCOMPARE(TArray_, "FArrayOperations::AddUnique", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_BIND_DOCUMENTATION(
 		"Will first do a check if the object already is in the array.\n"
 		"Returns 'True' if the object is added.\n");
 
-	TArray_.Method("void Empty(int32 __any_implicit_integer ReservedSize = 0)", &FArrayOperations::Empty);
+	TArray_.Method("void Empty(int32 __any_implicit_integer ReservedSize = 0)", FUNC_NOJIT(FArrayOperations::Empty));
 	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::Empty", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TArray_.Method("void Reset(int32 __any_implicit_integer ReservedSize = 0)", &FArrayOperations::Reset);
+	TArray_.Method("void Reset(int32 __any_implicit_integer ReservedSize = 0)", FUNC_NOJIT(FArrayOperations::Reset));
 	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::Reset", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TArray_.Method("void Reserve(int32 __any_implicit_integer ReservedSize = 0)", &FArrayOperations::Reserve);
+	TArray_.Method("void Reserve(int32 __any_implicit_integer ReservedSize = 0)", FUNC_NOJIT(FArrayOperations::Reserve));
 	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::Reserve", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
@@ -1396,38 +1403,38 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrd
 	TArray_.Method("void SetNumZeroed(int32 __any_implicit_integer NewNum = 0)", FUNC(FArrayOperations::SetNumZeroed));
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TArray_.Method("int32 FindIndex(const T&in if_handle_then_const Value) const", &FArrayOperations::FindIndex);
+	TArray_.Method("int32 FindIndex(const T&in if_handle_then_const Value) const", FUNC_NOJIT(FArrayOperations::FindIndex));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOMPARE(TArray_, "FArrayOperations::FindIndex", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_BIND_DOCUMENTATION(
 		"Find the first index that contains an element with the given value.\n"
 		"If no element matches the value, it will return -1.");
 
-	TArray_.Method("bool Contains(const T&in if_handle_then_const Value) const", &FArrayOperations::Contains);
+	TArray_.Method("bool Contains(const T&in if_handle_then_const Value) const", FUNC_NOJIT(FArrayOperations::Contains));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOMPARE(TArray_, "FArrayOperations::Contains", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TArray_.Method("int RemoveSingle(const T&in if_handle_then_const Value)", &FArrayOperations::RemoveSingle);
+	TArray_.Method("int RemoveSingle(const T&in if_handle_then_const Value)", FUNC_NOJIT(FArrayOperations::RemoveSingle));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOMPARE(TArray_, "FArrayOperations::RemoveSingle", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TArray_.Method("int Remove(const T&in if_handle_then_const Value)", &FArrayOperations::Remove);
+	TArray_.Method("int Remove(const T&in if_handle_then_const Value)", FUNC_NOJIT(FArrayOperations::Remove));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOMPARE(TArray_, "FArrayOperations::Remove", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TArray_.Method("int RemoveSingleSwap(const T&in if_handle_then_const Value)", &FArrayOperations::RemoveSingleSwap);
+	TArray_.Method("int RemoveSingleSwap(const T&in if_handle_then_const Value)", FUNC_NOJIT(FArrayOperations::RemoveSingleSwap));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOMPARE(TArray_, "FArrayOperations::RemoveSingleSwap", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	
-	TArray_.Method("int RemoveSwap(const T&in if_handle_then_const Value)", &FArrayOperations::RemoveSwap);
+	TArray_.Method("int RemoveSwap(const T&in if_handle_then_const Value)", FUNC_NOJIT(FArrayOperations::RemoveSwap));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOMPARE(TArray_, "FArrayOperations::RemoveSwap", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TArray_.Method("void RemoveAt(int32 __any_implicit_integer Index)", &FArrayOperations::RemoveAt);
+	TArray_.Method("void RemoveAt(int32 __any_implicit_integer Index)", FUNC_NOJIT(FArrayOperations::RemoveAt));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY(TArray_, "FArrayOperations::RemoveAt", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TArray_.Method("void RemoveAtSwap(int32 __any_implicit_integer Index)", &FArrayOperations::RemoveAtSwap);
+	TArray_.Method("void RemoveAtSwap(int32 __any_implicit_integer Index)", FUNC_NOJIT(FArrayOperations::RemoveAtSwap));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY(TArray_, "FArrayOperations::RemoveAtSwap", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
@@ -1437,14 +1444,14 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrd
 	TArray_.Method("int Num() const", FUNC_TRIVIAL(FArrayOperations::Num));
 	TArray_.Method("int Max() const", FUNC_TRIVIAL(FArrayOperations::Max));
 
-	TArray_.Method("int64 GetAllocatedSize() const", &FArrayOperations::GetAllocatedSize);
+	TArray_.Method("int64 GetAllocatedSize() const", FUNC_NOJIT(FArrayOperations::GetAllocatedSize));
 	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::GetAllocatedSize", true);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
 	TArray_.Method("bool IsEmpty() const", FUNC_TRIVIAL(FArrayOperations::IsEmpty));
 	TArray_.Method("int GetSlack() const", FUNC_TRIVIAL(FArrayOperations::GetSlack));
 
-	TArray_.Method("void Shrink()", &FArrayOperations::Shrink);
+	TArray_.Method("void Shrink()", FUNC_NOJIT(FArrayOperations::Shrink));
 	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::Shrink", true);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
@@ -1474,33 +1481,33 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrd
 
 	auto TArrayIterator_ = FAngelscriptBinds::ValueClass<FArrayIterator>("TArrayIterator<class T>", ItFlags);
 #if AS_ITERATOR_DEBUGGING
-	TArrayIterator_.Destructor("void f()", &FArrayIterator::Destruct);
+	TArrayIterator_.Destructor("void f()", FUNC_NOJIT(FArrayIterator::Destruct));
 #endif
 
-	TArrayIterator_.Constructor("void f(const TArrayIterator<T>& Other)", &FArrayIterator::CopyConstruct);
-	TArrayIterator_.Method("TArrayIterator<T>& opAssign(const TArrayIterator<T>& Other)", &FArrayIterator::Assignment);
+	TArrayIterator_.Constructor("void f(const TArrayIterator<T>& Other)", FUNC_NOJIT(FArrayIterator::CopyConstruct));
+	TArrayIterator_.Method("TArrayIterator<T>& opAssign(const TArrayIterator<T>& Other)", FUNC_NOJIT(FArrayIterator::Assignment));
 	TArrayIterator_.Property("bool CanProceed", &FArrayIterator::bCanProceed);
 
-	TArrayIterator_.Method("T& Proceed()", &FArrayIterator::Proceed);
+	TArrayIterator_.Method("T& Proceed()", FUNC_NOJIT(FArrayIterator::Proceed));
 	SCRIPT_NATIVE_TARRAY_ITERATOR_PROCEED(TArrayIterator_);
 
 	auto TArrayConstIterator_ = FAngelscriptBinds::ValueClass<FArrayIterator>("TArrayConstIterator<class T>", ItFlags);
 #if AS_ITERATOR_DEBUGGING
-	TArrayConstIterator_.Destructor("void f()", &FArrayIterator::Destruct);
+	TArrayConstIterator_.Destructor("void f()", FUNC_NOJIT(FArrayIterator::Destruct));
 #endif
 
-	TArrayConstIterator_.Constructor("void f(const TArrayConstIterator<T>& Other)", &FArrayIterator::CopyConstruct);
-	TArrayConstIterator_.Method("TArrayConstIterator<T>& opAssign(const TArrayConstIterator<T>& Other)", &FArrayIterator::Assignment);
+	TArrayConstIterator_.Constructor("void f(const TArrayConstIterator<T>& Other)", FUNC_NOJIT(FArrayIterator::CopyConstruct));
+	TArrayConstIterator_.Method("TArrayConstIterator<T>& opAssign(const TArrayConstIterator<T>& Other)", FUNC_NOJIT(FArrayIterator::Assignment));
 	TArrayConstIterator_.Property("bool CanProceed", &FArrayIterator::bCanProceed);
 
-	TArrayConstIterator_.Method("const T& Proceed()", &FArrayIterator::Proceed);
+	TArrayConstIterator_.Method("const T& Proceed()", FUNC_NOJIT(FArrayIterator::Proceed));
 	SCRIPT_NATIVE_TARRAY_ITERATOR_PROCEED(TArrayConstIterator_);
 
-	TArray_.Method("TArrayIterator<T> Iterator()", &FArrayIterator::Create);
+	TArray_.Method("TArrayIterator<T> Iterator()", FUNC_NOJIT(FArrayIterator::Create));
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_NATIVE_TARRAY_ITERATOR_CREATE(TArray_);
 
-	TArray_.Method("TArrayConstIterator<T> Iterator() const", &FArrayIterator::Create);
+	TArray_.Method("TArrayConstIterator<T> Iterator() const", FUNC_NOJIT(FArrayIterator::Create));
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_NATIVE_TARRAY_ITERATOR_CREATE(TArray_);
 });

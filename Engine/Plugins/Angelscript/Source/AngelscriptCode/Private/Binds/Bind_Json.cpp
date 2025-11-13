@@ -629,14 +629,14 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_JsonClasses(FAngelscriptBinds:
 			{
 				Obj.~FJsonValueContainer();
 			});
-		JsonValue.Method("EJsonType GetType() const", &FJsonValueContainer::GetType);
-		JsonValue.Method("bool TryGetNumber(float64& OutNumber) const", TMemFunPtrType<true, FJsonValueContainer, bool(double&)>::Type(&FJsonValueContainer::TryGetNumber));
-		JsonValue.Method("bool TryGetNumber(float32& OutNumber) const", TMemFunPtrType<true, FJsonValueContainer, bool(float&)>::Type(&FJsonValueContainer::TryGetNumber));
-		JsonValue.Method("bool TryGetNumber(int32& OutNumber) const", TMemFunPtrType<true, FJsonValueContainer, bool(int32&)>::Type(&FJsonValueContainer::TryGetNumber));
-		JsonValue.Method("bool TryGetNumber(int64& OutNumber) const", TMemFunPtrType<true, FJsonValueContainer, bool(int64&)>::Type(&FJsonValueContainer::TryGetNumber));
-		JsonValue.Method("bool TryGetString(FString& OutString) const", &FJsonValueContainer::TryGetString);
-		JsonValue.Method("bool TryGetBool(bool& OutBool) const", &FJsonValueContainer::TryGetBool);
-		JsonValue.Method("bool IsNull() const", &FJsonValueContainer::IsNull);
+		JsonValue.Method("EJsonType GetType() const", METHOD_NOJIT(FJsonValueContainer, GetType));
+		JsonValue.Method("bool TryGetNumber(float64& OutNumber) const", METHODPR_NOJIT(bool, FJsonValueContainer, TryGetNumber, (double&) const));
+		JsonValue.Method("bool TryGetNumber(float32& OutNumber) const", METHODPR_NOJIT(bool, FJsonValueContainer, TryGetNumber, (float&) const));
+		JsonValue.Method("bool TryGetNumber(int32& OutNumber) const", METHODPR_NOJIT(bool, FJsonValueContainer, TryGetNumber, (int32&) const));
+		JsonValue.Method("bool TryGetNumber(int64& OutNumber) const", METHODPR_NOJIT(bool, FJsonValueContainer, TryGetNumber, (int64&) const));
+		JsonValue.Method("bool TryGetString(FString& OutString) const", METHOD_NOJIT(FJsonValueContainer, TryGetString));
+		JsonValue.Method("bool TryGetBool(bool& OutBool) const", METHOD_NOJIT(FJsonValueContainer, TryGetBool));
+		JsonValue.Method("bool IsNull() const", METHOD_NOJIT(FJsonValueContainer, IsNull));
 
 		auto JsonValueArray = FAngelscriptBinds::ValueClass<FJsonValueArrayContainer>("FJsonArray", {});
 		JsonValueArray.Constructor("void f()", [](FJsonValueArrayContainer* Address)
@@ -647,14 +647,14 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_JsonClasses(FAngelscriptBinds:
 			{
 				Obj.~FJsonValueArrayContainer();
 			});
-		JsonValueArray.Method("void Empty()", &FJsonValueArrayContainer::Empty);
-		JsonValueArray.Method("void AddString(const FString& Str)", &FJsonValueArrayContainer::AddString);
-		JsonValueArray.Method("void AddNumber(int32 I)", &FJsonValueArrayContainer::AddNumberInt);
-		JsonValueArray.Method("void AddNumber(float64 D)", &FJsonValueArrayContainer::AddNumberDouble);
-		JsonValueArray.Method("void AddBoolean(bool B)", &FJsonValueArrayContainer::AddBoolean);
-		JsonValueArray.Method("void AddArray(FJsonArray Array)", &FJsonValueArrayContainer::AddArray);
-		JsonValueArray.Method("int32 Num() const", &FJsonValueArrayContainer::Num);
-		JsonValueArray.Method("FJsonValue GetValueAt(int32 Index) const", &FJsonValueArrayContainer::GetValueAt);
+		JsonValueArray.Method("void Empty()", METHOD_NOJIT(FJsonValueArrayContainer, Empty));
+		JsonValueArray.Method("void AddString(const FString& Str)", METHOD_NOJIT(FJsonValueArrayContainer, AddString));
+		JsonValueArray.Method("void AddNumber(int32 I)", METHOD_NOJIT(FJsonValueArrayContainer, AddNumberInt));
+		JsonValueArray.Method("void AddNumber(float64 D)", METHOD_NOJIT(FJsonValueArrayContainer, AddNumberDouble));
+		JsonValueArray.Method("void AddBoolean(bool B)", METHOD_NOJIT(FJsonValueArrayContainer, AddBoolean));
+		JsonValueArray.Method("void AddArray(FJsonArray Array)", METHOD_NOJIT(FJsonValueArrayContainer, AddArray));
+		JsonValueArray.Method("int32 Num() const", METHOD_NOJIT(FJsonValueArrayContainer, Num));
+		JsonValueArray.Method("FJsonValue GetValueAt(int32 Index) const", METHOD_NOJIT(FJsonValueArrayContainer, GetValueAt));
 
 		auto JsonObject = FAngelscriptBinds::ValueClass<FJsonObjectContainer>("FJsonObject", {});
 		JsonObject.Constructor("void f(FJsonObject InObject)", [](FJsonObjectContainer* Address, const FJsonObjectContainer& InObject)
@@ -671,26 +671,26 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_JsonClasses(FAngelscriptBinds:
 			{
 				Obj.~FJsonObjectContainer();
 			});
-		JsonObject.Method("bool IsValid() const", &FJsonObjectContainer::IsValid);
-		JsonObject.Method("bool HasField(const FString& FieldName) const", &FJsonObjectContainer::HasField);
-		JsonObject.Method("void RemoveField(const FString& FieldName)", &FJsonObjectContainer::RemoveField);
-		JsonObject.Method("void RemoveAllFields()", &FJsonObjectContainer::RemoveAllFields);
+		JsonObject.Method("bool IsValid() const", METHOD_NOJIT(FJsonObjectContainer, IsValid));
+		JsonObject.Method("bool HasField(const FString& FieldName) const", METHOD_NOJIT(FJsonObjectContainer, HasField));
+		JsonObject.Method("void RemoveField(const FString& FieldName)", METHOD_NOJIT(FJsonObjectContainer, RemoveField));
+		JsonObject.Method("void RemoveAllFields()", METHOD_NOJIT(FJsonObjectContainer, RemoveAllFields));
 
-		JsonObject.Method("FString GetStringField(const FString& FieldName) const", &FJsonObjectContainer::GetStringField);
-		JsonObject.Method("float64 GetNumberField(const FString& FieldName) const", &FJsonObjectContainer::GetNumberField);
-		JsonObject.Method("bool GetBoolField(const FString& FieldName) const", &FJsonObjectContainer::GetBoolField);
-		JsonObject.Method("FJsonObject GetObjectField(const FString& FieldName) const", &FJsonObjectContainer::GetObjectField);
-		JsonObject.Method("FJsonArray GetArrayField(const FString& FieldName) const", &FJsonObjectContainer::GetArrayField);
+		JsonObject.Method("FString GetStringField(const FString& FieldName) const", METHOD_NOJIT(FJsonObjectContainer, GetStringField));
+		JsonObject.Method("float64 GetNumberField(const FString& FieldName) const", METHOD_NOJIT(FJsonObjectContainer, GetNumberField));
+		JsonObject.Method("bool GetBoolField(const FString& FieldName) const", METHOD_NOJIT(FJsonObjectContainer, GetBoolField));
+		JsonObject.Method("FJsonObject GetObjectField(const FString& FieldName) const", METHOD_NOJIT(FJsonObjectContainer, GetObjectField));
+		JsonObject.Method("FJsonArray GetArrayField(const FString& FieldName) const", METHOD_NOJIT(FJsonObjectContainer, GetArrayField));
 
-		JsonObject.Method("void SetStringField(const FString& FieldName, const FString& StringValue)", &FJsonObjectContainer::SetStringField);
-		JsonObject.Method("void SetNumberField(const FString& FieldName, float64 Number)", &FJsonObjectContainer::SetNumberField);
-		JsonObject.Method("void SetBoolField(const FString& FieldName, bool InValue)", &FJsonObjectContainer::SetBoolField);
-		JsonObject.Method("void SetObjectField(const FString& FieldName, const FJsonObject& InObject)", &FJsonObjectContainer::SetObjectField);
-		JsonObject.Method("void SetArrayField(const FString& FieldName, const FJsonArray& InArray)", &FJsonObjectContainer::SetArrayField);
+		JsonObject.Method("void SetStringField(const FString& FieldName, const FString& StringValue)", METHOD_NOJIT(FJsonObjectContainer, SetStringField));
+		JsonObject.Method("void SetNumberField(const FString& FieldName, float64 Number)", METHOD_NOJIT(FJsonObjectContainer, SetNumberField));
+		JsonObject.Method("void SetBoolField(const FString& FieldName, bool InValue)", METHOD_NOJIT(FJsonObjectContainer, SetBoolField));
+		JsonObject.Method("void SetObjectField(const FString& FieldName, const FJsonObject& InObject)", METHOD_NOJIT(FJsonObjectContainer, SetObjectField));
+		JsonObject.Method("void SetArrayField(const FString& FieldName, const FJsonArray& InArray)", METHOD_NOJIT(FJsonObjectContainer, SetArrayField));
 
-		JsonObject.Method("bool TryGetStringField(const FString& FieldName, FString& OutString) const", &FJsonObjectContainer::TryGetStringField);
-		JsonObject.Method("bool TryGetNumberField(const FString& FieldName, float64& OutNumber) const", &FJsonObjectContainer::TryGetNumberField);
-		JsonObject.Method("bool TryGetBoolField(const FString& FieldName, bool& bOutBool) const", &FJsonObjectContainer::TryGetBoolField);
+		JsonObject.Method("bool TryGetStringField(const FString& FieldName, FString& OutString) const", METHOD_NOJIT(FJsonObjectContainer, TryGetStringField));
+		JsonObject.Method("bool TryGetNumberField(const FString& FieldName, float64& OutNumber) const", METHOD_NOJIT(FJsonObjectContainer, TryGetNumberField));
+		JsonObject.Method("bool TryGetBoolField(const FString& FieldName, bool& bOutBool) const", METHOD_NOJIT(FJsonObjectContainer, TryGetBoolField));
 		JsonObject.Method("bool TryGetObjectField(const FString& FieldName, FJsonObject& OutObject) const",
 			[](const FJsonObjectContainer& Object, const FString& FieldName, FJsonObjectContainer& OutObject)
 			{
@@ -703,7 +703,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_JsonClasses(FAngelscriptBinds:
 				return true;
 			}
 		);
-		JsonObject.Method("FJsonObject CreateObjectField(const FString& FieldName)", &FJsonObjectContainer::CreateObjectField);
+		JsonObject.Method("FJsonObject CreateObjectField(const FString& FieldName)", METHOD_NOJIT(FJsonObjectContainer, CreateObjectField));
 
 		JsonObject.Method("bool TryGetArrayField(const FString& FieldName, FJsonArray& OutArray) const",
 			[](const FJsonObjectContainer& Object, const FString&FieldName, FJsonValueArrayContainer& OutArray)
@@ -765,9 +765,9 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_JsonClasses(FAngelscriptBinds:
 				Iterator.~FJsonObjectFieldIterator();
 			});
 
-		JsonObjectFieldIterator.Method("FString GetFieldName() const", &FJsonObjectFieldIterator::GetFieldName);
-		JsonObjectFieldIterator.Method("EJsonType GetType() const", &FJsonObjectFieldIterator::GetType);
-		JsonObjectFieldIterator.Method("FJsonValue GetValue() const", &FJsonObjectFieldIterator::GetValue);
+		JsonObjectFieldIterator.Method("FString GetFieldName() const", METHOD_NOJIT(FJsonObjectFieldIterator, GetFieldName));
+		JsonObjectFieldIterator.Method("EJsonType GetType() const", METHOD_NOJIT(FJsonObjectFieldIterator, GetType));
+		JsonObjectFieldIterator.Method("FJsonValue GetValue() const", METHOD_NOJIT(FJsonObjectFieldIterator, GetValue));
 		JsonObjectFieldIterator.Property("bool CanProceed", &FJsonObjectFieldIterator::bCanProceed);
 		JsonObjectFieldIterator.Method("FJsonObjectFieldIterator& Proceed()", [](FJsonObjectFieldIterator& Iterator) -> FJsonObjectFieldIterator&
 			{
@@ -799,14 +799,14 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_JsonClasses(FAngelscriptBinds:
 			});
 
 		// Binds that depend on arrays and objects for values
-		JsonValue.Method("bool TryGetArray(FJsonArray& OutArray) const", &FJsonValueContainer::TryGetArray);
-		JsonValue.Method("bool TryGetObject(FJsonObject& Object) const", &FJsonValueContainer::TryGetObject);
+		JsonValue.Method("bool TryGetArray(FJsonArray& OutArray) const", METHOD_NOJIT(FJsonValueContainer, TryGetArray));
+		JsonValue.Method("bool TryGetObject(FJsonObject& Object) const", METHOD_NOJIT(FJsonValueContainer, TryGetObject));
 	
-		JsonValueArray.Method("void AddObject(FJsonObject Object)", &FJsonValueArrayContainer::AddObject);
+		JsonValueArray.Method("void AddObject(FJsonObject Object)", METHOD_NOJIT(FJsonValueArrayContainer, AddObject));
 
 		{
 			FAngelscriptBinds::FNamespace ns("Json");
-			FAngelscriptBinds::BindGlobalFunction("FString ValueTypeToString(EJsonType T)", &ValueTypeToString);
+			FAngelscriptBinds::BindGlobalFunction("FString ValueTypeToString(EJsonType T)", FUNC_NOJIT(ValueTypeToString));
 
 			FAngelscriptBinds::BindGlobalFunction("FJsonObject ParseString(const FString& JsonStr)",
 				[](const FString& JsonStr) -> FJsonObjectContainer

@@ -44,10 +44,10 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_AssetRegistry(FAngelscriptBind
 	{
 		new(Memory) FTopLevelAssetPath(PackageName, AssetName);
 	});
-	FTopLevelAssetPath_.Method("bool IsValid() const", &FTopLevelAssetPath::IsValid);
-	FTopLevelAssetPath_.Method("bool IsNull() const", &FTopLevelAssetPath::IsNull);
-	FTopLevelAssetPath_.Method("void Reset()", &FTopLevelAssetPath::Reset);
-	FTopLevelAssetPath_.Method("bool opEquals(const FTopLevelAssetPath& Other) const", &FTopLevelAssetPath::operator==);
+	FTopLevelAssetPath_.Method("bool IsValid() const", FUNC_NOJIT(FTopLevelAssetPath::IsValid));
+	FTopLevelAssetPath_.Method("bool IsNull() const", FUNC_NOJIT(FTopLevelAssetPath::IsNull));
+	FTopLevelAssetPath_.Method("void Reset()", FUNC_NOJIT(FTopLevelAssetPath::Reset));
+	FTopLevelAssetPath_.Method("bool opEquals(const FTopLevelAssetPath& Other) const", FUNC_NOJIT(FTopLevelAssetPath::operator==));
 	FTopLevelAssetPath_.Method("FTopLevelAssetPath& opAssign(const FString& AssetPath)", [](FTopLevelAssetPath* Self, const FString& AssetPath) -> FTopLevelAssetPath*
 	{
 		*Self = AssetPath;

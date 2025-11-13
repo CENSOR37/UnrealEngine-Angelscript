@@ -319,7 +319,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UActorComponent([]
 	});
 
 	FAngelscriptBinds FComponentReference_ = FAngelscriptBinds::ExistingClass("FComponentReference");
-	FComponentReference_.Method("UActorComponent GetComponent(AActor OwningActor) const", &FComponentReference::GetComponent);
+	FComponentReference_.Method("UActorComponent GetComponent(AActor OwningActor) const", FUNC_NOJIT(FComponentReference::GetComponent));
 });
 
 const static FName NAME_NotAngelscriptSpawnable("NotAngelscriptSpawnable");
@@ -353,7 +353,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Components((int32)FAngelscript
 		{
 			FString Decl = FString::Printf(TEXT("%s f(AActor InActor, FName Name = NAME_None)"), *ClassName);
 
-			Binds.Factory(Decl, &FAngelscriptActorBinds::CreateComponentFromMeta, Class);
+			Binds.Factory(Decl, FUNC_NOJIT(FAngelscriptActorBinds::CreateComponentFromMeta), Class);
 			FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 		}
 

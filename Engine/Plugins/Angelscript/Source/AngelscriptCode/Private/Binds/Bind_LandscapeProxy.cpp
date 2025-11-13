@@ -1,4 +1,5 @@
 #include "AngelscriptBinds.h"
+#include "AngelscriptDocs.h"
 #include "AngelscriptManager.h"
 #include "Runtime/Landscape/Classes/LandscapeProxy.h"
 
@@ -6,7 +7,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_ALandscapeProxy(FAngelscriptBi
 {
 	auto ALandscapeProxy_ = FAngelscriptBinds::ExistingClass("ALandscapeProxy");
 
-	ALandscapeProxy_.Method("bool GetHeightAtLocation(FVector Location, float32& OutHeight) const", [](const ALandscapeProxy* LandscapeProxy, FVector Location, float& OutHeight) -> bool
+	ALandscapeProxy_.Method("bool GetHeightAtLocation(FVector Location, float32&out OutHeight) const", [](const ALandscapeProxy* LandscapeProxy, FVector Location, float& OutHeight) -> bool
 	{
 		const TOptional<float> Height = LandscapeProxy->GetHeightAtLocation(Location);
 		if (Height.IsSet())
