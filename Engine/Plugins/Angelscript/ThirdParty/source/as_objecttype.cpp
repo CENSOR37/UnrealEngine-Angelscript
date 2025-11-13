@@ -190,6 +190,8 @@ bool asCObjectType::DerivesFrom(const asITypeInfo *objType) const
 {
 	if( this == objType )
 		return true;
+	if (flags & asOBJ_VALUE)
+		return false;
 
 	asCObjectType *base = derivedFrom;
 	while( base )
@@ -205,6 +207,9 @@ bool asCObjectType::DerivesFrom(const asITypeInfo *objType) const
 
 bool asCObjectType::ShadowsFrom(const asITypeInfo *objType) const
 {
+	if (flags & asOBJ_VALUE)
+		return false;
+
 	asCObjectType *base = (asCObjectType*)shadowType;
 	while( base )
 	{
@@ -221,6 +226,8 @@ bool asCObjectType::DerivesOrShadows(const asITypeInfo *objType) const
 {
 	if( this == objType )
 		return true;
+	if (flags & asOBJ_VALUE)
+		return false;
 
 	asCObjectType* base = derivedFrom;
 	while( base )

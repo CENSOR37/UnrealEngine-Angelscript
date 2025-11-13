@@ -1386,6 +1386,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Delegate_Declarations(FAngelsc
 	FBindFlags BindFlags;
 
 	auto Delegate_ = FAngelscriptBinds::ValueClass<FScriptDelegate>("_FScriptDelegate", BindFlags);
+	FAngelscriptType::DelegateTypeInfo = Delegate_.GetTypeInfo();
+
 	Delegate_.Constructor("void f()", FUNC_TRIVIAL(FAngelscriptDelegateOperations::Construct));
 	Delegate_.Destructor("void f()", FUNC_TRIVIAL(FAngelscriptDelegateOperations::Destruct));
 
@@ -1396,6 +1398,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Delegate_Declarations(FAngelsc
 	Delegate_.Method("void Clear() const", FUNC_TRIVIAL(FAngelscriptDelegateOperations::Clear));
 
 	auto MulticastDelegate_ = FAngelscriptBinds::ValueClass<FMulticastScriptDelegate>("_FMulticastScriptDelegate", FBindFlags());
+	FAngelscriptType::MulticastTypeInfo = MulticastDelegate_.GetTypeInfo();
+
 	MulticastDelegate_.Constructor("void f()", FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::Construct));
 	MulticastDelegate_.Destructor("void f()", FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::Destruct));
 
@@ -1428,12 +1432,12 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Delegates(FAngelscriptBinds::E
 
 	auto MulticastDelegate_ = FAngelscriptBinds::ExistingClass("_FMulticastScriptDelegate");
 
-	MulticastDelegate_.Method("void AddUFunction(const UObject Object, const FName& FunctionName, UDelegateFunction Signature)", FUNC(FAngelscriptMulticastDelegateOperations::AddUFunction_Signature));
+	MulticastDelegate_.Method("void __Internal_AddUFunction(const UObject Object, const FName& FunctionName, UDelegateFunction Signature)", FUNC(FAngelscriptMulticastDelegateOperations::AddUFunction_Signature));
 	MulticastDelegate_.Method("void Unbind(UObject Object, const FName& FunctionName)", FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::Unbind));
 	MulticastDelegate_.Method("void UnbindObject(UObject Object)", FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::UnbindObject));
 
 	auto Delegate_ = FAngelscriptBinds::ExistingClass("_FScriptDelegate");
-	Delegate_.Method("void BindUFunction(UObject Object, const FName& FunctionName, UDelegateFunction Signature)", FUNC(FAngelscriptDelegateOperations::BindUFunction_Signature));
+	Delegate_.Method("void __Internal_BindUFunction(UObject Object, const FName& FunctionName, UDelegateFunction Signature)", FUNC(FAngelscriptDelegateOperations::BindUFunction_Signature));
 
 	Delegate_.Constructor("void f(UObject Object, const FName& FunctionName, UDelegateFunction Signature)", FUNC(FAngelscriptDelegateOperations::ConstructFromFunction_Signature));
 	Delegate_.Method("UObject GetUObject() const", FUNC_TRIVIAL(FAngelscriptDelegateOperations::GetUObject));

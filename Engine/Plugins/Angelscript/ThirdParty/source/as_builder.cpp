@@ -2252,7 +2252,8 @@ int asCBuilder::RegisterClass(asCScriptNode *node, asCScriptCode *file, asSNameS
 		asPreClassData* classData = module->PreClassData.Find(name);
 		if (classData != nullptr)
 		{
-			st->basePropertyOffset = (int)classData->PropertyOffset;
+			if (!isStruct)
+				st->basePropertyOffset = (int)classData->PropertyOffset;
 			st->shadowType = classData->ShadowType;
 			st->plainUserData = (asPWORD)classData->InitialUserData;
 

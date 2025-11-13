@@ -591,10 +591,10 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 			GeneratedCode += TEXT(" __Evt_ExecuteDelegate(_Inner);");
 			GeneratedCode += TEXT("}");
 
-			GeneratedCode += TEXT("void AddUFunction(const UObject Object, const FName& FunctionName) __generated unsafe_during_construction { _Inner.AddUFunction(Object, FunctionName, __DelegateSignature(this)); }");
+			GeneratedCode += TEXT("void AddUFunction(const UObject Object, const FName& FunctionName) __generated unsafe_during_construction { _Inner.__Internal_AddUFunction(Object, FunctionName, __DelegateSignature(this)); }");
 
-			GeneratedCode += TEXT("void Unbind(UObject Object, const FName& FunctionName) __generated unsafe_during_construction { _Inner.Unbind(Object, FunctionName); }");
-			GeneratedCode += TEXT("void UnbindObject(UObject Object) __generated unsafe_during_construction { _Inner.UnbindObject(Object); }");
+			//GeneratedCode += TEXT("void Unbind(UObject Object, const FName& FunctionName) __generated unsafe_during_construction { _Inner.Unbind(Object, FunctionName); }");
+			//GeneratedCode += TEXT("void UnbindObject(UObject Object) __generated unsafe_during_construction { _Inner.UnbindObject(Object); }");
 		}
 		else
 		{
@@ -636,16 +636,16 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 				GeneratedCode += TEXT("if (!_Inner.IsBound()) { return; }");
 			GeneratedCode += GeneratedBody;
 
-			GeneratedCode += TEXT("void BindUFunction(UObject Object, const FName& BindFunctionName) __generated unsafe_during_construction { _Inner.BindUFunction(Object, BindFunctionName, __DelegateSignature(this)); }");
-			GeneratedCode += TEXT("UObject GetUObject() const property __generated { return _Inner.GetUObject(); }");
-			GeneratedCode += TEXT("FName GetFunctionName() const property __generated { return _Inner.GetFunctionName(); }");
+			GeneratedCode += TEXT("void BindUFunction(UObject Object, const FName& BindFunctionName) __generated unsafe_during_construction { _Inner.__Internal_BindUFunction(Object, BindFunctionName, __DelegateSignature(this)); }");
+			//GeneratedCode += TEXT("UObject GetUObject() const property __generated { return _Inner.GetUObject(); }");
+			//GeneratedCode += TEXT("FName GetFunctionName() const property __generated { return _Inner.GetFunctionName(); }");
 
-			GeneratedCode += FString::Printf(TEXT("%s(UObject Object, const FName& BindFunctionName) __generated no_discard unsafe_during_construction { _Inner.BindUFunction(Object, BindFunctionName, __DelegateSignature(this)); }"), *DelegateName);
+			GeneratedCode += FString::Printf(TEXT("%s(UObject Object, const FName& BindFunctionName) __generated no_discard unsafe_during_construction { _Inner.__Internal_BindUFunction(Object, BindFunctionName, __DelegateSignature(this)); }"), *DelegateName);
 		}
 
 		GeneratedCode +=
-			TEXT("bool IsBound() const __generated { return _Inner.IsBound(); }")
-			TEXT("void Clear() __generated { _Inner.Clear(); }")
+			//TEXT("bool IsBound() const __generated { return _Inner.IsBound(); }")
+			//TEXT("void Clear() __generated { _Inner.Clear(); }")
 			TEXT("};");
 
 		File.GeneratedCode.Add(GeneratedCode);

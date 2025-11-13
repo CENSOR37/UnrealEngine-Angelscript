@@ -2957,9 +2957,15 @@ void FAngelscriptManager::CompileModule_Types_Stage1(ECompileType CompileType, T
 	{
 		asPreClassData Data;
 		if (DelegateDesc->bIsMulticast)
+		{
 			Data.InitialUserData = FAngelscriptType::TAG_UserData_Multicast_Delegate;
+			Data.ShadowType = FAngelscriptType::MulticastTypeInfo;
+		}
 		else
+		{
 			Data.InitialUserData = FAngelscriptType::TAG_UserData_Delegate;
+			Data.ShadowType = FAngelscriptType::DelegateTypeInfo;
+		}
 
 		ScriptModule->AddPreClassData(TCHAR_TO_ANSI(*DelegateDesc->DelegateName), Data);
 	}

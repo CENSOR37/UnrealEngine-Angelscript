@@ -712,7 +712,7 @@ void FAngelscriptPrecompiledClass::InitFrom(FAngelscriptPrecompiledData& Context
 	int32 WritePropertyOffset = 0;
 	if (Type->derivedFrom != nullptr)
 		WritePropertyOffset = Type->derivedFrom->size;
-	else if (Type->shadowType != nullptr)
+	else if (Type->shadowType != nullptr && !(Type->flags & asOBJ_VALUE))
 		WritePropertyOffset = Type->basePropertyOffset;
 
 	for (int32 i = 0; i < PropCount; ++i)
@@ -909,7 +909,7 @@ void FAngelscriptPrecompiledClass::ProcessProperties(FAngelscriptPrecompiledData
 	Type->derivedFrom = (asCObjectType*)Context.GetTypeInfo(DerivedFrom);
 	Type->shadowType = Context.GetTypeInfo(ShadowType);
 
-	if (Type->shadowType != nullptr)
+	if (Type->shadowType != nullptr && !(Type->flags & asOBJ_VALUE))
 		Type->basePropertyOffset = ((asCObjectType*)Type->shadowType)->size;
 	else
 		Type->basePropertyOffset = 0;
@@ -922,10 +922,17 @@ void FAngelscriptPrecompiledClass::ProcessProperties(FAngelscriptPrecompiledData
 	}
 	else if (Type->shadowType != nullptr)
 	{
-		UClass* UnrealClass = (UClass*)Type->shadowType->GetUserData();
-		check(UnrealClass != nullptr);
-		Type->size = UnrealClass->GetStructureSize();
 		Type->alignment = Type->shadowType->alignment;
+		if (!(Type->flags & asOBJ_VALUE))
+		{
+			UClass* UnrealClass = (UClass*)Type->shadowType->GetUserData();
+			check(UnrealClass != nullptr);
+			Type->size = UnrealClass->GetStructureSize();
+		}
+		else
+		{
+			Type->size = 0;
+		}
 	}
 	else
 	{

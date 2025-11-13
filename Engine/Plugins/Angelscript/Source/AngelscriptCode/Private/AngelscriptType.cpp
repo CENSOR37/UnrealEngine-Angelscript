@@ -24,6 +24,8 @@ void* FAngelscriptType::TAG_UserData_Delegate = (void*)(SIZE_T*)0x1;
 void* FAngelscriptType::TAG_UserData_Multicast_Delegate = (void*)(SIZE_T*)0x2;
 
 class asITypeInfo* FAngelscriptType::ArrayTemplateTypeInfo = nullptr;
+class asITypeInfo* FAngelscriptType::DelegateTypeInfo = nullptr;
+class asITypeInfo* FAngelscriptType::MulticastTypeInfo = nullptr;
 
 FString FAngelscriptType::GetBoundClassName(UClass* Class)
 {
