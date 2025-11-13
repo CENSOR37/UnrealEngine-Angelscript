@@ -3252,6 +3252,10 @@ asCObjectType *asCScriptEngine::GetTemplateInstanceType(asCObjectType *templateT
 			{
 				check((TypeInfo->GetFlags() & asOBJ_SCRIPT_OBJECT) == 0);
 			}
+
+			// Propagate the editor only flag from the subtype into the generated template instance
+			if (TypeInfo->flags & asOBJ_EDITOR_ONLY)
+				ot->flags |= asOBJ_EDITOR_ONLY;
 		}
 	}
 
