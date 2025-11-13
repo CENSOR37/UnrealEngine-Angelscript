@@ -10974,6 +10974,9 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
 	{
 		found = true;
 
+		if (v->type.IsReference() && v->pendingInitialization)
+			Error("Attempting to access a reference variable that is not yet initialized", errNode);
+
 		if( v->isPureConstant )
 			ctx->type.SetConstantData(v->type, v->constantValue);
 		else if( v->type.IsPrimitive() )
@@ -18260,8 +18263,11 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 				descr->parameterTypes.GetLength() == 1 &&
 				(descr->parameterTypes[0].IsIntegerType() || descr->parameterTypes[0].IsUnsignedType()) &&
 				descr->parameterTypes[0].GetSizeInMemoryBytes() == 4 &&
-				!descr->parameterTypes[0].IsReference() )
+				!descr->parameterTypes[0].IsReference()
+				&& descr->sysFuncIntf->func != nullptr)
+			{
 				ctx->bc.Call(asBC_Thiscall1, descr->id, argSize);
+			}
 			else
 				ctx->bc.Call(asBC_CALLSYS , descr->id, argSize);
 		}
